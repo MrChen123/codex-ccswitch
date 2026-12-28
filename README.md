@@ -59,6 +59,16 @@ python3 -B -X utf8 app.py --no-browser --web-root dist
 
 Node.js 仅用于 Vite 开发、构建和前端测试。当前页面保持原有无框架实现，Vue 3 可以在后续组件化重构时逐步引入。
 
+## Codex 交接提醒（可选）
+
+[AGENTS.md](AGENTS.md) 记录协作和交接规则。[项目钩子](.codex/hooks.json) 在提交提示和工具执行后调用 [监控脚本](.codex/handoff/monitor.py)。查询页面独立运行，无需启用钩子。
+
+在可信的 Git 工作区内，先审阅脚本和命令，再在 Codex 的钩子设置中确认。若已在用户级配置同一套提醒，只启用一份即可。钩子需要 Git 和 Python 3.9+，Windows 使用 `python`，macOS 和 Linux 使用 `python3`。
+
+监控脚本读取当前 Codex 会话的用量记录，并以只读方式查询本机 CC Switch 数据库。缺少数据库时仍可按会话记录估算。脚本在第 70、75、78 轮分别提示保存进度、准备交接和正式交接。上下文用量和供应商变化的处理见 [第 7 章](AGENTS.md#7-动态预警与自动交接)。钩子只发出提醒，自动创建接续会话还需要用户授权和客户端支持。
+
+在设置了 `CODEX_THREAD_ID` 的 Codex 终端中，从仓库根目录执行 `python -I .codex/handoff/monitor.py status` 即可查看读数。交接回执存放在 `$CODEX_HOME/handoff/claims/`，默认位于 `~/.codex/handoff/claims/`。请将回执、`HANDOFF.md` 和本地配置保留在本机。
+
 ## 验证
 
 在本目录内运行。Node.js 仅用于自动化验证，本机使用 Node.js 22 和 Python 3.11。

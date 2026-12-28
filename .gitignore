@@ -16,3 +16,10 @@ summarize_watch.py
 
 # Local handoff notes may contain machine-specific paths and session metadata
 HANDOFF.md
+
+# Publish only the hook definitions and the monitor, never local Codex state.
+/.codex/*
+!/.codex/hooks.json
+!/.codex/handoff/
+/.codex/handoff/*
+!/.codex/handoff/monitor.py
