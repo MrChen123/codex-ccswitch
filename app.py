@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -13,7 +14,7 @@ import sqlite3
 import subprocess
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 import webbrowser
 
 
@@ -29,6 +30,7 @@ FILES = {
     "/app.js": ("app.js", "text/javascript"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
 }
+API_PATHS = {"/api/proxy", "/api/codex_session", "/api/ping"}
 
 # Upstream messages may include credentials, request IDs, endpoints or prompts.
 # Return only labels from this local allowlist, never the text of a log entry.
@@ -215,6 +217,23 @@ Start-Process explorer.exe -ArgumentList 'shell:AppsFolder\{CODEX_APP_ID}'
     raise RuntimeError("未检测到新的 Codex 主进程，请从开始菜单手动打开桌面端。")
 
 
+def static_path(web_root, path):
+    if path == "/":
+        relative = Path("index.html")
+    else:
+        try:
+            relative = Path(unquote(path.lstrip("/")))
+        except (ValueError, OSError):
+            return None
+        if relative.is_absolute() or ".." in relative.parts:
+            return None
+    root = Path(web_root).resolve()
+    candidate = (root / relative).resolve()
+    if candidate != root and root not in candidate.parents:
+        return None
+    return candidate if candidate.is_file() else None
+
+
 class ViewerHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -242,8 +261,20 @@ class ViewerHandler(BaseHTTPRequestHandler):
             return self.respond(200, b"codex-cc-switch-viewer-v1")
         if path in FILES:
             filename, mime = FILES[path]
-            return self.respond(200, (ROOT / "web" / filename).read_bytes(), mime)
-        if path not in ("/api/proxy", "/api/codex_session", "/api/ping"):
+            candidate = static_path(getattr(self.server, "web_root", ROOT / "web"), "/" + filename)
+            if candidate is None:
+                return self.respond(404, b"Not found")
+            return self.respond(200, candidate.read_bytes(), mime)
+        if path.startswith("/api/"):
+            if path not in API_PATHS:
+                return self.respond(404, b"Not found")
+        else:
+            candidate = static_path(getattr(self.server, "web_root", ROOT / "web"), path)
+            if candidate is None:
+                return self.respond(404, b"Not found")
+            mime = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+            return self.respond(200, candidate.read_bytes(), mime)
+        if path not in API_PATHS:
             return self.respond(404, b"Not found")
         if self.headers.get("X-Viewer") != "local":
             return self.respond(403, b"Forbidden")
@@ -273,6 +304,8 @@ class ViewerHandler(BaseHTTPRequestHandler):
             return self.respond(404, b"Not found")
         if self.headers.get("X-Viewer") != "local":
             return self.respond(403, b"Forbidden")
+        if os.name != "nt":
+            return self.respond(501, "当前平台仅支持查询，Codex 桌面端重启仅支持 Windows。".encode())
         self.server.last_seen = time.monotonic()
         try:
             pid = restart_codex_desktop()
@@ -282,9 +315,10 @@ class ViewerHandler(BaseHTTPRequestHandler):
         self.respond(202, body, "application/json")
 
 
-def make_server(db, port):
+def make_server(db, port, web_root=ROOT / "web"):
     server = ThreadingHTTPServer((HOST, port), ViewerHandler)
     server.db = db
+    server.web_root = Path(web_root).resolve()
     server.last_seen = time.monotonic()
     return server
 
@@ -309,6 +343,7 @@ def main():
     parser = argparse.ArgumentParser(description="Codex 会话与供应商轮次查询")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--web-root", type=Path, default=ROOT / "web")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--idle", type=int, default=0, help="页面关闭多少秒后停止，默认保持运行")
     args = parser.parse_args()
@@ -317,7 +352,7 @@ def main():
         webbrowser.open(url)
         return
     try:
-        server = make_server(args.db, args.port)
+        server = make_server(args.db, args.port, args.web_root)
     except OSError:
         parser.error("端口不可用，请用 --port 指定其他本机端口。")
     with server:

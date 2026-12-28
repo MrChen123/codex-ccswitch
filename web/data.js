@@ -120,4 +120,5 @@ const Data = (() => {
 
   return { LIMIT, normalize, timeRange, sessions, stats, providers, summarize, filter };
 })();
+if (typeof window !== "undefined") window.Data = Data;
 if (typeof module !== "undefined") module.exports = Data;

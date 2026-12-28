@@ -1,4 +1,7 @@
+import "./data.js";
+
 "use strict";
+const Data = globalThis.Data;
 const $ = id => document.getElementById(id);
 const esc = value => String(value).replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);

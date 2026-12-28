@@ -118,6 +118,41 @@ class ViewerTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_custom_web_root_serves_built_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<h1>built</h1>", encoding="utf-8")
+            assets = root / "assets"
+            assets.mkdir()
+            (assets / "main.js").write_text("console.log('built')", encoding="utf-8")
+            with app.make_server(self.db, 0, root) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with closing(HTTPConnection(app.HOST, server.server_port, timeout=5)) as client:
+                        client.request("GET", "/assets/main.js")
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.read(), b"console.log('built')")
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+    def test_restart_endpoint_reports_non_windows_platform(self):
+        with app.make_server(self.db, 0) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(app.os, "name", "posix"):
+                    with closing(HTTPConnection(app.HOST, server.server_port, timeout=5)) as client:
+                        client.request("POST", "/api/restart-codex", headers={"X-Viewer": "local"})
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 501)
+                        self.assertIn("仅支持查询", response.read().decode())
+            finally:
+                server.shutdown()
+                thread.join()
+
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell only")
     def test_hidden_powershell_runs_the_command(self):
         result = app.run_powershell("[Console]::Write('executed'); exit 37")

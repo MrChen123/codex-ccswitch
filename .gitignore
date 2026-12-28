@@ -1,6 +1,8 @@
 __pycache__/
 tests/__pycache__/
 *.py[cod]
+node_modules/
+dist/
 
 # Local restart diagnostics and process snapshots
 restart_*.jsonl
