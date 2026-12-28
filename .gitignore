@@ -1,0 +1,16 @@
+__pycache__/
+tests/__pycache__/
+*.py[cod]
+
+# Local restart diagnostics and process snapshots
+restart_*.jsonl
+restart_*.txt
+taskkill_result.txt
+probe_spawn.py
+restart_probe.ps1
+restart_trigger.ps1
+restart_watch.ps1
+summarize_watch.py
+
+# Local handoff notes may contain machine-specific paths and session metadata
+HANDOFF.md

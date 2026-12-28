@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex 会话 × 供应商轮次查询</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/data.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="symbols">
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="9" height="9" rx="1.6"/><path d="M3 11H2.5a1 1 0 0 1-1-1v-7a2 2 0 0 1 2-2h7a1 1 0 0 1 1 1V3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M14 7a6 6 0 1 0-1 4M14 2v5H9"/></symbol>
+  <symbol id="i-help" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.6"/><path d="M6 6a2 2 0 1 1 3.2 1.6Q8 8.4 8 9.3M8 11.5v.1"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></symbol>
+</svg>
+<main>
+  <header class="heading">
+    <div>
+      <h1>Codex 会话 × 供应商轮次查询</h1>
+      <div class="meta">数据源 <strong>CC Switch</strong> · <span id="sourceInfo">本地代理请求</span> · <span id="updated">正在读取…</span></div>
+    </div>
+    <div class="actions">
+      <select aria-label="数据来源" id="source">
+        <option value="proxy">代理请求</option>
+        <option value="codex_session">会话导入记录</option>
+      </select>
+      <label class="auto-refresh"><input type="checkbox" id="autoRefresh" checked>每秒自动刷新</label>
+      <button id="refresh"><svg><use href="#i-refresh"/></svg>刷新</button>
+      <button id="restartCodex" class="restart-codex">重启 Codex</button>
+      <button id="explain"><svg><use href="#i-help"/></svg>统计口径</button>
+    </div>
+  </header>
+  <div id="restartError" class="notice error" role="alert" hidden></div>
+  <div id="error" class="notice error" role="alert" hidden></div>
+  <div id="info" class="notice" hidden></div>
+  <div class="stats-heading current-heading">
+    <div class="stats-title"><h2 id="statsHeading">当日统计</h2><span id="scopeLabel" class="muted"></span></div>
+    <div id="statsTabs" class="stats-tabs" role="tablist" aria-label="统计范围">
+      <button id="statsToday" type="button" role="tab" aria-selected="true" data-stats-mode="today">当日统计</button>
+      <button id="statsWeek" type="button" role="tab" aria-selected="false" data-stats-mode="week">7日统计</button>
+      <button id="statsTotal" type="button" role="tab" aria-selected="false" data-stats-mode="total">累计统计</button>
+    </div>
+  </div>
+  <div id="statsEmpty" class="stats-empty" hidden>正在读取统计…</div>
+  <section id="cards" aria-label="当日统计"></section>
+
+  <section class="box filters" aria-label="筛选条件">
+    <div class="filter-row">
+      <label>时间<select id="period">
+        <option value="all">全部时间</option><option value="day">今天</option>
+        <option value="yesterday">昨天</option><option value="24h">近 24 小时</option>
+        <option value="week" selected>近 7 天</option><option value="month">近 30 天</option>
+        <option value="custom">自定义</option>
+      </select></label>
+      <label id="providerLabel">供应商<select id="provider"><option value="">全部供应商</option></select></label>
+      <label>筛选<select id="kind">
+        <option value="">全部会话</option><option value="switch">发生切换</option>
+        <option value="peak">达到 272K</option><option value="failed">存在失败</option>
+      </select></label>
+      <div class="search">
+        <label for="query">会话 ID</label>
+        <div class="query-field">
+          <input id="query" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false"
+            aria-controls="sessionIds" placeholder="选择会话或输入 ID 片段" spellcheck="false" autocomplete="off">
+          <button id="toggleIds" type="button" tabindex="-1" aria-label="展开或收起会话 ID 列表" aria-controls="sessionIds">
+            <svg aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
+          <div id="sessionIds" role="listbox" aria-label="可选会话 ID" hidden></div>
+        </div>
+      </div>
+      <label id="sortLabel">排序<select id="sort">
+        <option value="end">最后活动</option><option value="count">请求数</option>
+        <option value="switches">切换次数</option><option value="peak">峰值上下文</option>
+        <option value="hit">缓存命中率</option><option value="failed">失败次数</option>
+        <option value="cost">费用</option>
+      </select></label>
+      <button id="reset">重置</button>
+      <span id="count" class="muted" aria-live="polite"></span>
+    </div>
+    <div id="custom" class="filter-row" hidden>
+      <label>开始时间<input type="datetime-local" id="from"></label>
+      <label>结束时间<input type="datetime-local" id="to"></label>
+      <span class="muted">本地时间，包含结束分钟。留空表示不限。</span>
+    </div>
+  </section>
+
+  <section id="panel" class="box">
+    <div class="panel-head">
+      <nav aria-label="查询视图">
+        <button id="sessionsTab" aria-pressed="true">会话列表</button>
+        <button id="providersTab" aria-pressed="false">供应商分析<span id="failCount"></span></button>
+      </nav>
+      <div class="muted" id="hint"></div>
+    </div>
+    <div id="results" aria-busy="true"></div>
+  </section>
+  <footer>仅在本机读取 CC Switch 数据库 · 费用按日志记录的美元金额汇总 · 可在右上角暂停自动刷新</footer>
+</main>
+<dialog id="help" aria-labelledby="helpTitle">
+  <div class="between"><h2 id="helpTitle">统计口径</h2><button id="close" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div>
+  <dl>
+    <dt>数据来源与时间</dt>
+    <dd>仅读取 CC Switch 中应用为 Codex 的日志。近 7 天包含今天和前 6 个自然日，以本地时间为准。所有汇总只计算匹配的记录。</dd>
+    <dd>顶部统计默认显示“当日统计”，按本地自然日零点至当前。切换到“7日统计”后按近 7 个自然日计算，切换到“累计统计”后覆盖全部可见时间。三个范围都沿用供应商、会话 ID 和其他筛选条件，便于和当前列表对照。</dd>
+    <dd>代理请求只统计当前仍在 CC Switch 中配置的 Codex 供应商，包含未命名的供应商。已删除供应商的请求不计入完整会话和轮次进度。原始日志和会话导入记录均保留。</dd>
+    <dt>轮次与切换</dt>
+    <dd>横条按当前来源的完整会话累计，筛选不会重置进度。80 轮起显示橙色，达到 100 轮时变红并填满，超出后保留实际轮数。100 轮是本页的提示线，无法据此确认供应商剩余额度。</dd>
+    <dd>代理每发起一次请求计一轮，包含重试、失败。同一会话按时间从早到晚编号，同秒按入库顺序排列。相邻记录的供应商不同计为一次切换。选择单一供应商后，只计算该供应商的记录，可在详情中查看完整会话。</dd>
+    <dt>失败率与原因</dt>
+    <dd>非 2xx 请求数 ÷ 该供应商请求总数。原因由错误信息在本机归类，未知原因按状态码概括，页面不返回原始错误。</dd>
+    <dt>缓存命中率与峰值上下文</dt>
+    <dd>缓存读取 Token 总数 ÷ 已含缓存的输入 Token 总数。分母为零时显示“—”。峰值取单次最大输入量，达到 272,000 时标记。未知输入口径的记录不参与这两项计算。</dd>
+    <dt>费用</dt>
+    <dd>汇总日志的 total_cost_usd。页面汇总显示 4 位小数，逐轮显示最多 9 位。记录为零可能是未配置计价，实际费用以供应商账单为准。</dd>
+    <dt>会话导入记录</dt>
+    <dd>来自 CC Switch 的 codex_session，无法识别真实供应商，按导入条目计数。可能与代理日志重叠，两种来源独立展示。</dd>
+  </dl>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

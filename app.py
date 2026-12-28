@@ -1,0 +1,337 @@
+"""Local, read-only CC Switch viewer. Run with Python 3.9+."""
+import argparse
+from collections import Counter
+from contextlib import closing
+from decimal import Decimal, InvalidOperation
+from http.client import HTTPConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import threading
+import time
+from urllib.parse import urlsplit
+import webbrowser
+
+
+ROOT = Path(__file__).resolve().parent
+DEFAULT_DB = Path.home() / ".cc-switch" / "cc-switch.db"
+HOST = "127.0.0.1"
+PORT = 17863
+CODEX_APP_ID = "OpenAI.Codex_2p2nqsd0c76g0!App"
+FILES = {
+    "/": ("index.html", "text/html"),
+    "/style.css": ("style.css", "text/css"),
+    "/data.js": ("data.js", "text/javascript"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+}
+
+# Upstream messages may include credentials, request IDs, endpoints or prompts.
+# Return only labels from this local allowlist, never the text of a log entry.
+CAUSES = (
+    (("client_not_allowed", "仅支持最新官方"), "客户端不受支持或版本过低"),
+    (("group_disabled", "分组已停用"), "供应商分组已停用"),
+    (("subscription_not_found", "no active subscription"), "分组没有有效订阅"),
+    (("gateway_queue_full", "too many pending"), "网关等待队列已满"),
+    (("model_not_found", "model is not supported"), "模型不存在或当前分组不支持"),
+    (("当前会话模型已回复", "conversation has reached"), "会话模型回复轮次已达上限"),
+    (("context_length_exceeded", "maximum context length", "上下文过长"), "输入超过上下文上限"),
+    (("只收文本", "only supports text"), "仅接受文本，包含了非文本内容"),
+    (("insufficient_quota", "quota exceeded", "额度不足", "余额不足"), "可用额度不足"),
+    (("invalid_api_key", "incorrect api key", "invalid token"), "访问凭据无效"),
+    (("rate_limit", "too many requests", "请求较多", "请求过于频繁"), "请求过多，触发限流"),
+    (("temporarily unavailable", "暂时不可用"), "上游服务暂时不可用"),
+    (("timeout", "timed out", "超时"), "上游请求超时"),
+    (("connection refused", "连接被拒绝"), "上游拒绝连接"),
+    (("connection reset", "连接重置"), "连接被重置"),
+    (("upstream request failed", "upstream_error"), "上游请求失败"),
+    (("invalid_request_error", "invalid parameter"), "请求参数无效"),
+)
+STATUS = {
+    400: "请求无效", 401: "身份验证失败", 402: "需要付费", 403: "访问被拒绝",
+    404: "未找到请求的资源", 408: "请求超时", 413: "请求体过大",
+    429: "请求过多", 500: "服务器内部错误", 502: "网关错误",
+    503: "服务不可用", 504: "网关超时",
+}
+
+
+def reason(status, message):
+    if 200 <= status < 300:
+        return ""
+    text = (message or "").casefold()
+    for patterns, label in CAUSES:
+        if any(pattern in text for pattern in patterns):
+            return label
+    return STATUS.get(status, "未识别具体原因" if text else "未记录具体原因")
+
+
+def open_readonly(db):
+    conn = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)
+    conn.execute("PRAGMA query_only = ON")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def provider_names(rows):
+    names = {}
+    for row in rows:
+        key = row["provider_id"]
+        if key not in names:
+            name = (row["provider_name"] or "").strip()
+            names[key] = name or "未命名"
+    counts = Counter(names.values())
+    labels = {}
+    for i, (key, name) in enumerate(names.items(), start=1):
+        if counts[name] > 1 or name == "未命名":
+            suffix = key[-6:] if re.fullmatch(r"[0-9a-fA-F-]{32,36}", key) else str(i)
+            name += " · " + suffix
+        labels[key] = name
+    return labels
+
+
+def cost_units(value):
+    # Integer billionths of a dollar, so adding rows in the UI is exact.
+    try:
+        amount = Decimal(str(value))
+        if amount.is_finite() and abs(amount) < 1_000_000:
+            return int((amount * 1_000_000_000).to_integral_value())
+    except (ValueError, InvalidOperation):
+        pass
+    return None
+
+
+def snapshot(db, source="proxy"):
+    if source not in ("proxy", "codex_session"):
+        raise ValueError("Unknown source")
+    with closing(open_readonly(db)) as conn:
+        rows = conn.execute("""
+            SELECT r.session_id, r.provider_id, p.name AS provider_name,
+                   r.created_at, r.model, r.status_code, r.error_message,
+                   r.input_tokens, r.input_token_semantics, r.cache_read_tokens,
+                   r.output_tokens, r.total_cost_usd, r.latency_ms
+              FROM proxy_request_logs AS r
+              LEFT JOIN providers AS p ON p.id=r.provider_id AND p.app_type=r.app_type
+             WHERE r.app_type='codex' AND r.data_source=?
+               AND (r.data_source='codex_session' OR p.id IS NOT NULL)
+             ORDER BY r.created_at, r.rowid
+        """, (source,)).fetchall()
+
+    labels = provider_names(rows) if source == "proxy" else {}
+    indices = {key: i for i, key in enumerate(labels)}
+    result = []
+    for r in rows:
+        status = r["status_code"]
+        # Only the confirmed inclusive convention supports a reliable ratio.
+        valid = (r["input_token_semantics"] == 1
+                 and 0 <= r["cache_read_tokens"] <= r["input_tokens"])
+        result.append({
+            "id": r["session_id"] or "",
+            "p": indices.get(r["provider_id"]),
+            "time": r["created_at"], "model": r["model"],
+            "status": status, "reason": reason(status, r["error_message"]),
+            "input": r["input_tokens"], "output": r["output_tokens"],
+            "cache": r["cache_read_tokens"], "valid": valid,
+            "cost": cost_units(r["total_cost_usd"]), "latency": r["latency_ms"],
+        })
+    return {"source": source, "providers": list(labels.values()), "rows": result,
+            "updated": int(time.time())}
+
+
+def run_powershell(script, timeout=5):
+    if os.name != "nt":
+        raise RuntimeError("仅支持 Windows 上重启 Codex 桌面端。")
+    # With DETACHED_PROCESS, Windows PowerShell can exit 0 without running -Command.
+    try:
+        return subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("执行重启命令超时，请检查 Codex 桌面端状态。") from None
+
+
+def codex_desktop_pid():
+    """Find the packaged desktop main process in this Windows session."""
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+$process = Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='Codex.exe'" |
+  Where-Object {
+    $_.SessionId -eq $session -and
+    $_.ExecutablePath -match '\\WindowsApps\\OpenAI\.Codex_[^\\]+__2p2nqsd0c76g0\\app\\(ChatGPT|Codex)\.exe$' -and
+    $_.CommandLine -and $_.CommandLine -notmatch '--type='
+  } |
+  Select-Object -First 1 -ExpandProperty ProcessId
+if ($process) { [Console]::Write($process) }
+"""
+    result = run_powershell(script)
+    value = result.stdout.strip()
+    if result.returncode != 0 or (value and not value.isdigit()):
+        raise RuntimeError("无法定位 Codex 桌面端进程。")
+    return int(value) if value else None
+
+
+def restart_codex_desktop():
+    """Start or restart the packaged desktop and confirm its main process appeared."""
+    pid = codex_desktop_pid()
+    if pid is None:
+        script = rf"""
+$ErrorActionPreference = 'Stop'
+Start-Process explorer.exe -ArgumentList 'shell:AppsFolder\{CODEX_APP_ID}'
+[Console]::Write('launched')
+"""
+    else:
+        script = rf"""
+$ErrorActionPreference = 'Stop'
+taskkill.exe /PID {pid} /T /F | Out-Null
+if ($LASTEXITCODE -ne 0) {{ exit 2 }}
+$deadline = [DateTime]::UtcNow.AddSeconds(5)
+do {{
+    $stillRunning = Get-Process -Id {pid} -ErrorAction SilentlyContinue
+    if (-not $stillRunning) {{ break }}
+    Start-Sleep -Milliseconds 100
+}} while ([DateTime]::UtcNow -lt $deadline)
+if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 2 }}
+Start-Sleep -Milliseconds 300
+Start-Process explorer.exe -ArgumentList 'shell:AppsFolder\{CODEX_APP_ID}'
+[Console]::Write('launched')
+"""
+    result = run_powershell(script, timeout=15)
+    if pid is not None and result.returncode == 2:
+        raise RuntimeError("无法结束 Codex 桌面端，请检查进程权限。")
+    if result.returncode != 0 or result.stdout.strip() != b"launched":
+        raise RuntimeError("未能执行 Codex 重启命令，请检查桌面端是否已打开。")
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        new_pid = codex_desktop_pid()
+        if new_pid is not None and (pid is None or new_pid != pid):
+            return new_pid if pid is None else pid
+    raise RuntimeError("未检测到新的 Codex 主进程，请从开始菜单手动打开桌面端。")
+
+
+class ViewerHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def respond(self, code, body, mime="text/plain"):
+        self.send_response(code)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; object-src 'none'; base-uri 'none'; "
+                         "frame-ancestors 'none'; form-action 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        host = f"{HOST}:{self.server.server_port}"
+        if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
+            return self.respond(403, b"Forbidden")
+        path = urlsplit(self.path).path
+        if path == "/health":
+            return self.respond(200, b"codex-cc-switch-viewer-v1")
+        if path in FILES:
+            filename, mime = FILES[path]
+            return self.respond(200, (ROOT / "web" / filename).read_bytes(), mime)
+        if path not in ("/api/proxy", "/api/codex_session", "/api/ping"):
+            return self.respond(404, b"Not found")
+        if self.headers.get("X-Viewer") != "local":
+            return self.respond(403, b"Forbidden")
+        self.server.last_seen = time.monotonic()
+        if path == "/api/ping":
+            return self.respond(204, b"")
+        try:
+            data = snapshot(self.server.db, path.split("/")[-1])
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc):
+                error = "CC Switch 数据库忙，请稍后刷新。"
+            elif "no such" in str(exc):
+                error = "数据库缺少所需表或字段，请检查 CC Switch 版本和数据库路径。"
+            else:
+                error = "无法只读打开 CC Switch 数据库，请检查路径和读取权限。"
+            return self.respond(503, error.encode())
+        except sqlite3.DatabaseError:
+            return self.respond(503, "未能读取 SQLite 数据库，请检查文件。".encode())
+        self.respond(200, json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode(),
+                     "application/json")
+
+    def do_POST(self):
+        host = f"{HOST}:{self.server.server_port}"
+        if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
+            return self.respond(403, b"Forbidden")
+        if urlsplit(self.path).path != "/api/restart-codex":
+            return self.respond(404, b"Not found")
+        if self.headers.get("X-Viewer") != "local":
+            return self.respond(403, b"Forbidden")
+        self.server.last_seen = time.monotonic()
+        try:
+            pid = restart_codex_desktop()
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            return self.respond(503, str(exc).encode())
+        body = json.dumps({"ok": True, "pid": pid}, separators=(",", ":")).encode()
+        self.respond(202, body, "application/json")
+
+
+def make_server(db, port):
+    server = ThreadingHTTPServer((HOST, port), ViewerHandler)
+    server.db = db
+    server.last_seen = time.monotonic()
+    return server
+
+
+def running(port):
+    try:
+        with closing(HTTPConnection(HOST, port, timeout=1)) as conn:
+            conn.request("GET", "/health")
+            response = conn.getresponse()
+            return response.status == 200 and response.read(64) == b"codex-cc-switch-viewer-v1"
+    except (OSError, HTTPException, ValueError):
+        return False
+
+
+def stop_when_idle(server, seconds):
+    while time.monotonic() - server.last_seen < seconds:
+        time.sleep(min(seconds, 30))
+    server.shutdown()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Codex 会话与供应商轮次查询")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--idle", type=int, default=0, help="页面关闭多少秒后停止，默认保持运行")
+    args = parser.parse_args()
+    url = f"http://{HOST}:{args.port}/"
+    if not args.no_browser and args.db == DEFAULT_DB and running(args.port):
+        webbrowser.open(url)
+        return
+    try:
+        server = make_server(args.db, args.port)
+    except OSError:
+        parser.error("端口不可用，请用 --port 指定其他本机端口。")
+    with server:
+        url = f"http://{HOST}:{server.server_port}/"
+        print(f"Codex · CC Switch   {url}\n按 Ctrl+C 停止本地服务。", flush=True)
+        if args.idle > 0:
+            threading.Thread(target=stop_when_idle, args=(server, args.idle), daemon=True).start()
+        if not args.no_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
