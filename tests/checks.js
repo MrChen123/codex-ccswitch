@@ -24,6 +24,8 @@ async function run() {
   const $ = selector => doc.querySelector(selector);
   const text = selector => $(selector).textContent;
   const click = selector => $(selector).click();
+  check(frame.contentWindow.getComputedStyle($("#cards")).display === "grid" &&
+    $("#refresh svg").getBoundingClientRect().width === 15, "查询页样式未生效");
   check(!!$("#restartCodex") && text("#restartCodex") === "重启 Codex", "重启 Codex 按钮缺失");
   function checkProxyScope() {
     const options = [...$("#provider").options].map(option => option.textContent);

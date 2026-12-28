@@ -18,6 +18,10 @@ class TestHandler(app.ViewerHandler):
         return super().send_header(keyword, value)
 
     def do_GET(self):
+        if self.path == "/app.js":
+            # Expose the module-local renderer only in the synthetic test page.
+            source = (app.ROOT / "web" / "app.js").read_bytes()
+            return self.respond(200, source + b"\nwindow.roundBar = roundBar;", "text/javascript")
         if self.path in ("/checks.html", "/checks.js"):
             mime = "text/html" if self.path.endswith("html") else "text/javascript"
             return self.respond(200, Path(__file__).with_name(self.path[1:]).read_bytes(), mime)

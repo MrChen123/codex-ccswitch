@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from urllib.parse import unquote, urlsplit
@@ -23,6 +24,7 @@ DEFAULT_DB = Path.home() / ".cc-switch" / "cc-switch.db"
 HOST = "127.0.0.1"
 PORT = 17863
 CODEX_APP_ID = "OpenAI.Codex_2p2nqsd0c76g0!App"
+MAC_CODEX_BUNDLE = "com.openai.codex"
 FILES = {
     "/": ("index.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
@@ -178,8 +180,7 @@ if ($process) { [Console]::Write($process) }
     return int(value) if value else None
 
 
-def restart_codex_desktop():
-    """Start or restart the packaged desktop and confirm its main process appeared."""
+def launch_windows_codex():
     pid = codex_desktop_pid()
     if pid is None:
         script = rf"""
@@ -208,13 +209,68 @@ Start-Process explorer.exe -ArgumentList 'shell:AppsFolder\{CODEX_APP_ID}'
         raise RuntimeError("无法结束 Codex 桌面端，请检查进程权限。")
     if result.returncode != 0 or result.stdout.strip() != b"launched":
         raise RuntimeError("未能执行 Codex 重启命令，请检查桌面端是否已打开。")
+    return pid
+
+
+def macos_codex_pid(request_quit=False):
+    # Use AppKit's bundle identity, independent of the display name and install path.
+    script = """
+ObjC.import('AppKit');
+function run(argv) {
+    const apps = ObjC.unwrap($.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]));
+    if (!apps.length) return '';
+    if (apps.length !== 1) return 'multiple';
+    const app = apps[0];
+    const pid = app.processIdentifier;
+    if (argv[1] === 'quit' && !app.terminate) return 'refused';
+    return String(pid);
+}
+"""
+    result = subprocess.run(
+        ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, MAC_CODEX_BUNDLE,
+         "quit" if request_quit else "status"],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+    )
+    value = result.stdout.strip()
+    if value == b"multiple":
+        raise RuntimeError("检测到多个 Codex 实例，请先手动关闭多余的实例。")
+    if value == b"refused":
+        raise RuntimeError("Codex 未接受退出请求，请保存工作后重试。")
+    if result.returncode != 0 or (value and not value.isdigit()):
+        raise RuntimeError("无法定位 macOS 上的 Codex 桌面端。")
+    return int(value) if value else None
+
+
+def launch_macos_codex():
+    pid = macos_codex_pid(request_quit=True)
+    if pid is not None:
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            if macos_codex_pid() != pid:
+                break
+        else:
+            raise RuntimeError("Codex 尚未退出，请检查是否有待确认的操作。")
+    result = subprocess.run(["/usr/bin/open", "-b", MAC_CODEX_BUNDLE],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+    if result.returncode != 0:
+        raise RuntimeError("无法打开 Codex，请检查 macOS 上是否已安装桌面端。")
+    return pid
+
+
+def restart_codex_desktop():
+    """Start or restart the packaged desktop and confirm its main process appeared."""
+    if sys.platform == "darwin":
+        pid, find_pid = launch_macos_codex(), macos_codex_pid
+    else:
+        pid, find_pid = launch_windows_codex(), codex_desktop_pid
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         time.sleep(0.5)
-        new_pid = codex_desktop_pid()
+        new_pid = find_pid()
         if new_pid is not None and (pid is None or new_pid != pid):
             return new_pid if pid is None else pid
-    raise RuntimeError("未检测到新的 Codex 主进程，请从开始菜单手动打开桌面端。")
+    raise RuntimeError("未检测到新的 Codex 主进程，请手动打开桌面端。")
 
 
 def static_path(web_root, path):
@@ -252,9 +308,18 @@ class ViewerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
+    def local_request(self):
         host = f"{HOST}:{self.server.server_port}"
-        if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
+        if self.headers.get("Host") != host:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is None or origin == "http://" + host:
+            return True
+        # Some Chrome installations omit the port in Origin even for local subresources.
+        return origin == "http://" + HOST and self.headers.get("Sec-Fetch-Site") == "same-origin"
+
+    def do_GET(self):
+        if not self.local_request():
             return self.respond(403, b"Forbidden")
         path = urlsplit(self.path).path
         if path == "/health":
@@ -297,20 +362,25 @@ class ViewerHandler(BaseHTTPRequestHandler):
                      "application/json")
 
     def do_POST(self):
-        host = f"{HOST}:{self.server.server_port}"
-        if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
+        if not self.local_request():
             return self.respond(403, b"Forbidden")
         if urlsplit(self.path).path != "/api/restart-codex":
             return self.respond(404, b"Not found")
         if self.headers.get("X-Viewer") != "local":
             return self.respond(403, b"Forbidden")
-        if os.name != "nt":
-            return self.respond(501, "当前平台仅支持查询，Codex 桌面端重启仅支持 Windows。".encode())
+        if sys.platform not in ("win32", "darwin"):
+            return self.respond(501, "当前平台仅支持查询，Codex 桌面端重启支持 Windows 和 macOS。".encode())
         self.server.last_seen = time.monotonic()
+        if not self.server.restart_lock.acquire(blocking=False):
+            return self.respond(409, "Codex 正在重启，请稍候。".encode())
         try:
             pid = restart_codex_desktop()
+        except subprocess.TimeoutExpired:
+            return self.respond(503, "执行重启命令超时，请检查 Codex 桌面端状态。".encode())
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             return self.respond(503, str(exc).encode())
+        finally:
+            self.server.restart_lock.release()
         body = json.dumps({"ok": True, "pid": pid}, separators=(",", ":")).encode()
         self.respond(202, body, "application/json")
 
@@ -319,6 +389,7 @@ def make_server(db, port, web_root=ROOT / "web"):
     server = ThreadingHTTPServer((HOST, port), ViewerHandler)
     server.db = db
     server.web_root = Path(web_root).resolve()
+    server.restart_lock = threading.Lock()
     server.last_seen = time.monotonic()
     return server
 

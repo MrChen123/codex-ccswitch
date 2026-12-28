@@ -108,6 +108,23 @@ class ViewerTests(unittest.TestCase):
                 self.assertEqual(get("/api/proxy")[0], 403)
                 self.assertEqual(get("/", Host="other.test")[0], 403)
                 self.assertEqual(get("/api/proxy", Origin="https://other.test", **{"X-Viewer": "local"})[0], 403)
+                chrome = {"Origin": "http://127.0.0.1", "Sec-Fetch-Site": "same-origin"}
+                for path, mime in [("/style.css", "text/css"), ("/app.js", "text/javascript"),
+                                   ("/data.js", "text/javascript"), ("/icon.svg", "image/svg+xml")]:
+                    with self.subTest(path=path), closing(HTTPConnection(app.HOST, server.server_port, timeout=5)) as client:
+                        client.request("GET", path, headers=chrome)
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.headers.get_content_type(), mime)
+                        self.assertTrue(response.read())
+                self.assertEqual(get("/api/proxy", **chrome)[0], 403)
+                self.assertEqual(get("/api/proxy", **chrome, **{"X-Viewer": "local"})[0], 200)
+                self.assertEqual(get("/style.css", Origin=chrome["Origin"])[0], 403)
+                self.assertEqual(get("/app.js", Host="other.test", **chrome)[0], 403)
+                for site in ("same-site", "cross-site", "none"):
+                    self.assertEqual(get("/style.css", **{**chrome, "Sec-Fetch-Site": site})[0], 403)
+                for origin in ("http://127.0.0.1:8080", "https://other.test", "null"):
+                    self.assertEqual(get("/app.js", **{**chrome, "Origin": origin})[0], 403)
                 code, api = get("/api/proxy", **{"X-Viewer": "local"})
                 self.assertEqual(code, 200)
                 self.assertEqual(len(json.loads(api)["rows"]), 34)
@@ -138,12 +155,12 @@ class ViewerTests(unittest.TestCase):
                     server.shutdown()
                     thread.join()
 
-    def test_restart_endpoint_reports_non_windows_platform(self):
+    def test_restart_endpoint_reports_unsupported_platform(self):
         with app.make_server(self.db, 0) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                with patch.object(app.os, "name", "posix"):
+                with patch.object(app.sys, "platform", "linux"):
                     with closing(HTTPConnection(app.HOST, server.server_port, timeout=5)) as client:
                         client.request("POST", "/api/restart-codex", headers={"X-Viewer": "local"})
                         response = client.getresponse()
@@ -158,6 +175,7 @@ class ViewerTests(unittest.TestCase):
         result = app.run_powershell("[Console]::Write('executed'); exit 37")
         self.assertEqual((result.returncode, result.stdout), (37, b"executed"))
 
+    @patch.object(app.sys, "platform", "win32")
     def test_restart_requires_a_new_main_process(self):
         launched = subprocess.CompletedProcess([], 0, b"launched")
         with patch.object(app, "run_powershell", return_value=launched) as run, \
@@ -170,6 +188,7 @@ class ViewerTests(unittest.TestCase):
             self.assertIn("AddSeconds(5)", script)
             self.assertIn(app.CODEX_APP_ID, script)
 
+    @patch.object(app.sys, "platform", "win32")
     def test_restart_starts_codex_when_not_running(self):
         launched = subprocess.CompletedProcess([], 0, b"launched")
         with patch.object(app, "run_powershell", return_value=launched) as run, \
@@ -181,6 +200,7 @@ class ViewerTests(unittest.TestCase):
             self.assertIn(app.CODEX_APP_ID, script)
             self.assertEqual(find.call_count, 2)
 
+    @patch.object(app.sys, "platform", "win32")
     def test_start_failure_without_running_codex_has_start_error(self):
         result = subprocess.CompletedProcess([], 2, b"")
         with patch.object(app, "codex_desktop_pid", return_value=None), \
@@ -188,6 +208,7 @@ class ViewerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "重启命令"):
                 app.restart_codex_desktop()
 
+    @patch.object(app.sys, "platform", "win32")
     def test_restart_failure_is_not_reported_as_success(self):
         for code, output, reason in [(0, b"", "重启命令"), (2, b"", "无法结束"),
                                      (0, b"launched", "未检测到新的")]:
@@ -199,17 +220,62 @@ class ViewerTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, reason):
                     app.restart_codex_desktop()
 
+    @patch.object(app.sys, "platform", "darwin")
+    def test_macos_restart_waits_for_exit_and_new_process(self):
+        def result(pid):
+            return subprocess.CompletedProcess([], 0, pid)
+
+        for old, statuses in [(123, [b"123", b"123", b""]), (None, [b""])]:
+            sequence = [result(s) for s in statuses + [b"", b"", b"456"]]
+            with self.subTest(old=old), patch.object(app.time, "sleep"), \
+                    patch.object(app.subprocess, "run", side_effect=sequence) as run:
+                self.assertEqual(app.restart_codex_desktop(), old or 456)
+                commands = [c.args[0] for c in run.call_args_list]
+                self.assertEqual(commands[0][-2:], ["com.openai.codex", "quit"])
+                self.assertEqual(commands.pop(len(statuses)), ["/usr/bin/open", "-b", "com.openai.codex"])
+                self.assertTrue(all(c[-1] == "status" for c in commands[1:]))
+
+    @patch.object(app.sys, "platform", "darwin")
+    def test_macos_does_not_relaunch_when_quit_fails(self):
+        for output, reason in [(b"refused", "退出请求"), (b"multiple", "多个"), (b"invalid", "无法定位"),
+                               (b"123", "尚未退出")]:
+            with self.subTest(output=output), patch.object(app.time, "monotonic", side_effect=[0, 20]), \
+                    patch.object(app.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output)) as run:
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    app.restart_codex_desktop()
+                self.assertEqual(run.call_count, 1)
+
+    @patch.object(app.sys, "platform", "darwin")
+    def test_macos_launch_failure(self):
+        with patch.object(app, "macos_codex_pid", return_value=None), \
+                patch.object(app.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            with self.assertRaisesRegex(RuntimeError, "无法打开"):
+                app.restart_codex_desktop()
+
+    @patch.object(app.sys, "platform", "darwin")
     def test_restart_codex_endpoint(self):
         with app.make_server(self.db, 0) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                with patch.object(app, "restart_codex_desktop", return_value=12345):
+                def post(headers):
                     with closing(HTTPConnection(app.HOST, server.server_port, timeout=5)) as client:
-                        client.request("POST", "/api/restart-codex", headers={"X-Viewer": "local"})
+                        client.request("POST", "/api/restart-codex", headers=headers)
                         response = client.getresponse()
-                        self.assertEqual(response.status, 202)
-                        self.assertEqual(json.loads(response.read()), {"ok": True, "pid": 12345})
+                        return response.status, response.read()
+
+                chrome = {"Origin": "http://127.0.0.1", "Sec-Fetch-Site": "same-origin", "X-Viewer": "local"}
+                with patch.object(app, "restart_codex_desktop", return_value=12345) as restart:
+                    for bad in [{"Sec-Fetch-Site": "same-site"}, {"X-Viewer": ""}, {"Host": "other.test"},
+                                {"Origin": "http://127.0.0.1:8080"}, {"Origin": "https://other.test"}]:
+                        self.assertEqual(post({**chrome, **bad})[0], 403)
+                    with server.restart_lock:
+                        self.assertEqual(post(chrome)[0], 409)
+                    restart.assert_not_called()
+                    for headers in (chrome, {"X-Viewer": "local"}):
+                        status, body = post(headers)
+                        self.assertEqual(status, 202)
+                        self.assertEqual(json.loads(body), {"ok": True, "pid": 12345})
                 with patch.object(app, "restart_codex_desktop", side_effect=RuntimeError("无法结束 Codex 桌面端。")):
                     with closing(HTTPConnection(app.HOST, server.server_port, timeout=5)) as client:
                         client.request("POST", "/api/restart-codex", headers={"X-Viewer": "local"})
