@@ -253,6 +253,7 @@ async function run() {
   check($("#providersTab").hidden && $("#providerLabel").hidden, "导入来源供应商未隐藏");
   check(!$(".provider-pie"), "导入来源不应显示饼图");
   check(text("#count").includes("1 / 1"), "导入来源数量错误");
+  checkProgress(".session .round-bar", 1);
   input.focus();
   check(!menu.hidden && ids().length === 1 && ids()[0] === text(".session code"), "切换导入来源后候选错误");
   input.blur();
@@ -331,13 +332,29 @@ async function run() {
   check(text("#info").includes("两来源不相加") && text(".source-row").includes("直连（估算）"), "缺少总量及直连口径说明");
   change("#query", "000000000002");
   check(doc.querySelectorAll(".session").length === 1 && text(".session").includes("会话日志"), "同一 ID 没有统一总数据");
+  for (const [direct, expected, status] of [[48, 67, "剩余 33 轮"], [82, 101, "超出 1 轮"]]) {
+    const [group] = win.Data.sessions([
+      ...Array.from({ length: direct }, () => ({ id, source: "codex_session" })),
+      ...Array.from({ length: 19 }, () => ({ id, source: "proxy" })),
+    ], true);
+    const sample = doc.createElement("div");
+    sample.innerHTML = win.roundBar(group, true);
+    check(sample.textContent.includes(expected + " / 100") && sample.textContent.includes(status),
+      "总览进度未合计直连估算与代理，或剩余轮数错误");
+    check(sample.querySelector("progress").value === Math.min(expected, 100), "总览进度填充错误");
+    check(sample.querySelector("progress").getAttribute("aria-valuetext").includes("直连估算 " + direct + " 轮 + 代理 19 轮"),
+      "总览进度未说明完整会话构成");
+  }
   for (const width of [1382, 390]) {
     frame.width = String(width);
     await settle(() => frame.contentWindow.innerWidth === width);
     check(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1, "总览页面整体溢出");
     check($('[data-route="direct"]').cells[1].textContent === "1" &&
       text('[data-route="direct"]').includes("$0.0020"), "直连子行缺少条数或费用");
+    checkProgress(".session .round-bar", 3);
     click(".session .open");
+    checkProgress("#results > .round-bar", 3);
+    check(text("#results > .round-bar").includes("剩余 97 轮"), "总览详情剩余轮数错误");
     const sourceRows = doc.querySelectorAll(".source-summary tbody tr");
     check(sourceRows.length === 3 && sourceRows[0].cells[1].textContent === "1" &&
       sourceRows[1].cells[1].textContent === "1" && sourceRows[2].cells[1].textContent === "2", "总数据/直连/代理条目数错误");
@@ -357,7 +374,9 @@ async function run() {
   change("#provider", "1");
   check(text("#info").includes("仅计算该供应商的代理记录") && text(".session").includes("供应商代理范围"), "总览供应商筛选口径错误");
   check($('[data-route="direct"]').cells[1].textContent === "—", "供应商筛选错误分配直连数据");
+  checkProgress(".session .round-bar", 3);
   click('[data-route="direct"]');
+  checkProgress("#results > .round-bar", 3);
   check(!$(".round-list") && text("#requests").includes("供应商筛选仅含代理"), "筛选后显示了未归属供应商的日志");
   click('[data-action="scope"]');
   check(doc.querySelectorAll(".round-list tbody tr").length === 1, "恢复完整会话未恢复直连数据");

@@ -30,7 +30,7 @@ let restoredScroll = 0;
 const combined = () => $("source").value === "all";
 const proxy = () => $("source").value !== "codex_session";
 const basisLabel = s => s.basis === "codex_session" ? "会话日志" : s.basis === "proxy_filtered" ? "供应商代理范围" : "仅代理记录";
-const combinedNote = "直连（估算）仅统计未匹配到可见代理请求的会话日志。总览优先使用会话日志，缺少日志时使用代理记录，两来源不相加。";
+const combinedNote = "总览进度按完整会话的直连估算与代理请求相加。直连只计未匹配到可见代理的日志。总览条目、Token 和费用优先用会话日志，无日志时用代理记录，两来源不相加。";
 const directUnavailable = s => s.basis === "proxy_filtered" ? "供应商筛选仅含代理" : "当前范围无会话日志";
 
 function notice(message) {
@@ -91,7 +91,7 @@ function overview() {
   const total = Data.filter(groups, { ...common, range: Data.timeRange("all") });
   const missing = report.list.filter(item => !item.group.id).reduce((n, item) => n + item.count, 0);
   const notes = [];
-  if (combined()) notes.push(combinedNote, filters.provider == null ? "供应商分析仅计算代理记录。" : "已选择供应商：总览仅计算该供应商的代理记录，不分配会话日志。");
+  if (combined()) notes.push(combinedNote, filters.provider == null ? "供应商分析仅计算代理记录。" : "已选择供应商，汇总仅计算该供应商的代理记录，进度仍显示完整会话。");
   if (!proxy()) notes.push("会话导入记录无供应商信息，与代理请求分开统计。");
   if (missing) notes.push(num(missing) + " 条缺少 ID 的记录计入汇总，未计为独立会话。");
   if (s.unknownUsage) notes.push(num(s.unknownUsage) + " 条输入口径不明，已从命中率和峰值中排除。");
@@ -126,26 +126,29 @@ function table(headers, body, name = "") {
 
 function roundBar(group, detail = false) {
   if (!group.id) return detail ? "" : '<span class="muted">—</span>';
-  const current = group.rows.length;
+  const current = Data.progressRounds(group);
   const remaining = ROUND_LIMIT - current;
   const state = remaining <= 0 ? "full" : current >= 80 ? "near" : "normal";
   const status = remaining === 0 ? "已达上限" : remaining < 0
     ? "超出 " + num(-remaining) + " 轮" : "剩余 " + num(remaining) + " 轮";
+  const breakdown = group.combined && group.importedRows.length
+    ? `直连估算 ${num(group.directCount)} 轮 + 代理 ${num(group.proxyRows.length)} 轮` : "";
   const title = (proxy() ? "完整会话" : "按完整会话的导入条目计") +
-    " " + num(current) + " 轮，上限 " + ROUND_LIMIT + " 轮，" + status +
-    (combined() ? "。总览采用会话日志优先口径，非精确 API 请求数。" : "");
+    (breakdown ? "（" + breakdown + "）" : "") +
+    " " + num(current) + " 轮，上限 " + ROUND_LIMIT + " 轮，" + status;
   return `<div class="round-bar ${state}" title="${title}">
     <div class="round-label">
-      <span>${detail ? combined() ? "总览进度　" : "会话轮次　" : ""}<b>${num(current)}</b> / ${ROUND_LIMIT}</span>
+      <span>${detail ? combined() ? "总览进度（估算）　" : "会话轮次　" : ""}<b>${num(current)}</b> / ${ROUND_LIMIT}</span>
       ${detail || remaining <= 0 ? "<strong>" + status + "</strong>" : ""}
     </div>
     <progress max="${ROUND_LIMIT}" value="${Math.min(current, ROUND_LIMIT)}"
       aria-label="会话轮次" aria-valuetext="${title}"></progress>
+    ${detail && breakdown ? "完整会话 · " + breakdown : ""}
   </div>`;
 }
 
 function sessionTable() {
-  const heads = ["会话 ID", combined() ? "总览进度" : "会话轮次", "活动时段", combined() ? "#总览条目" : proxy() ? "#请求数" : "#记录数",
+  const heads = ["会话 ID", combined() ? "总览进度（估算）" : "会话轮次", "活动时段", combined() ? "#总览条目" : proxy() ? "#请求数" : "#记录数",
     combined() ? "总数据口径" : proxy() ? "供应商轮次分布" : "模型", "#峰值上下文", "#缓存命中率", "#费用", "标记"];
   const body = report.list.map((s, i) => {
     const badges = [];
@@ -606,7 +609,7 @@ async function load(automatic = false) {
     $("updated").textContent = "正在读取…";
   }
   $("results").setAttribute("aria-busy", "true");
-  $("sourceInfo").textContent = combined() ? "会话总览 · 日志优先" : proxy() ? "本地代理请求" : "会话导入记录";
+  $("sourceInfo").textContent = combined() ? "会话总览 · 用量日志优先" : proxy() ? "本地代理请求" : "会话导入记录";
   $("providerLabel").hidden = !proxy();
   $("kind").querySelector('[value="switch"]').disabled = !proxy();
   if (!proxy()) {

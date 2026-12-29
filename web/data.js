@@ -4,6 +4,7 @@ const Data = (() => {
   const LIMIT = 272000;
   const normalize = value => value.trim().toLowerCase().replace(/^codex_/, "");
   const rate = (n, d) => d === 0 ? null : n / d;
+  const isDirect = row => !row.proxyMatch;
 
   function timeRange(period, from, to, now = new Date()) {
     const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -72,12 +73,17 @@ const Data = (() => {
       group.importedRows = numbered("codex_session");
       if (group.id) markProxyMatches(group.importedRows, group.proxyRows);
       group.combined = true;
-      // Import entries may include proxied requests. Prefer one source for the
-      // entire session, never add sources or infer direct traffic by subtraction.
+      // Progress uses the full session, including proxies absent from the log.
+      group.directCount = group.importedRows.filter(isDirect).length;
+      // Usage totals and detail rows still use one source for the entire session.
       group.basis = group.importedRows.length ? "codex_session" : "proxy";
       group.rows = group.importedRows.length ? group.importedRows : group.proxyRows;
       return group;
     });
+  }
+
+  function progressRounds(group) {
+    return group.combined ? group.directCount + group.proxyRows.length : group.rows.length;
   }
 
   function stats(rows) {
@@ -129,7 +135,7 @@ const Data = (() => {
   function summarize(group, rows = group.rows, proxyRows = group.proxyRows, importedRows = group.importedRows, basis = group.basis) {
     const visible = group.combined ? [...rows, ...proxyRows, ...importedRows] : rows;
     const proxy = group.combined ? stats(proxyRows) : null;
-    const directRows = group.combined ? importedRows.filter(r => !r.proxyMatch) : [];
+    const directRows = group.combined ? importedRows.filter(isDirect) : [];
     return {
       ...stats(rows), group, rows, providers: providers(proxyRows || rows),
       ...(group.combined ? { basis, proxyRows, importedRows,
@@ -171,7 +177,7 @@ const Data = (() => {
     };
   }
 
-  return { LIMIT, normalize, timeRange, sessions, stats, providers, summarize, filter };
+  return { LIMIT, normalize, timeRange, sessions, progressRounds, stats, providers, summarize, filter };
 })();
 if (typeof window !== "undefined") window.Data = Data;
 if (typeof module !== "undefined") module.exports = Data;

@@ -119,6 +119,33 @@ test("combined sessions use one whole-session basis, never sums, maxima or subtr
   assert.equal(all.list.find(s => s.group.key === "import-only").direct.input, 30);
 });
 
+test("progress adds unmatched imports to all proxy requests before filtering", () => {
+  const entry = (time, fields) => row({ time, model: "m", source: "codex_session", p: null, ...fields });
+  const [group] = Data.sessions([
+    ...Array.from({ length: 48 }, (_, i) => entry(i, { input: 500 })),
+    entry(48), // Matches one proxy. The import must not add a second round.
+    ...Array.from({ length: 19 }, (_, i) => entry(49 + i, {
+      source: "proxy", id: "codex_" + id, p: i % 2, status: i === 18 ? 429 : 200,
+    })),
+  ], true);
+  const full = Data.summarize(group);
+  assert.equal(full.direct.count, 48);
+  assert.equal(full.proxy.count, 19);
+  assert.equal(full.count, 49); // Usage and detail rows still prefer the import log.
+  assert.equal(Data.progressRounds(group), 67);
+  for (const options of [{ range: [48, 49] }, { range: [0, 100], provider: 1 }]) {
+    const [slice] = Data.filter([group], options).list;
+    assert.equal(Data.progressRounds(slice.group), 67);
+  }
+});
+
+test("progress counts a lone source once and preserves single-source views", () => {
+  for (const key of ["proxy-only", "import-only"]) {
+    assert.equal(Data.progressRounds(mixedGroups.find(g => g.key === key)), 1);
+  }
+  assert.equal(Data.progressRounds(query({ query: id, provider: 1 }).list[0].group), 3);
+});
+
 test("direct estimates consume one proxy per matching import before filtering", () => {
   const entry = (time, fields) => row({ time, model: "m", p: null, source: "codex_session", ...fields });
   const proxy = (time, fields) => entry(time, { p: 0, source: "proxy", ...fields });
@@ -136,6 +163,7 @@ test("direct estimates consume one proxy per matching import before filtering", 
   assert.equal(full.count, 9);
   assert.equal(full.proxy.count, 7);
   assert.equal(full.direct.count, 8);
+  assert.equal(Data.progressRounds(group), 15);
   assert.equal(full.direct.cost, 8 * 123);
   assert.equal(full.direct.cache, 350);
   assert.deepEqual(full.directRows.map(r => r.round), [2, 3, 4, 5, 6, 7, 8, 9]);
