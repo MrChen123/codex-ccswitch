@@ -1,8 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -141,3 +144,217 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(monitor.check(self.sid, True), "ACK")
         self.denied(self.run_tool(create))
         self.assertFalse(monitor.hook(dict(self.event, session_id=other, tool_name="Bash")))
+
+    def write_task(self, sid, status="待接手", title="示例任务"):
+        info = monitor.task(sid, self.root)
+        Path(info["draft"]).write_text(f"# {title}\n更新时间 2026-01-01　状态「{status}」\n",
+                                       encoding="utf8")
+        return monitor.save(sid, self.root)
+
+    def test_parallel_tasks_and_index_preserve_notes(self):
+        index = self.root / "HANDOFF.md"
+        notes = b"Original notes\r\n"
+        index.write_bytes(notes)
+        sessions = [str(uuid.uuid4()) for _ in range(8)]
+        with ThreadPoolExecutor(8) as pool:
+            tasks = list(pool.map(self.write_task, sessions))
+        self.assertEqual(len({info["task_id"] for info in tasks}), len(tasks))
+        self.assertTrue(index.read_bytes().startswith(notes))
+        for sid, info in zip(sessions, tasks):
+            self.assertTrue(info["indexed"])
+            self.assertEqual(monitor.task(sid, self.root)["file"], info["file"])
+            self.assertEqual(index.read_text("utf8").count(f'.handoff/{info["task_id"]}/HANDOFF.md'), 1)
+        first, second = tasks[:2]
+        self.assertEqual(monitor.claim(sessions[0], second["file"]), "MISMATCH")
+        self.assertEqual(monitor.claim(self.sid, first["file"]), "MISMATCH")
+        key = monitor.claim(sessions[0], first["file"])
+        self.write_task(sessions[1], "已完成", "其他任务")
+        self.write_task(self.sid)
+        dest = str(uuid.uuid4())
+        self.assertEqual(monitor.accept(dest, key, second["file"]), "MISMATCH")
+        self.assertEqual(monitor.accept(sessions[1], key, first["file"]), "BUSY")
+        self.assertEqual(monitor.accept(dest, key, first["file"]), "ACCEPTED")
+        self.assertEqual(monitor.task_info(dest)["task_id"], first["task_id"])
+
+    def test_repeated_transfer_uses_new_ticket_and_thread_counts(self):
+        original = self.write_task(self.sid)
+        file = original["file"]
+        sender = self.sid
+        keys = set()
+        db = sqlite3.connect(monitor.DB)
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE proxy_request_logs (app_type, data_source, session_id, "
+                   "provider_id, status_code, created_at)")
+        for _ in range(2):
+            receiver = str(uuid.uuid4())
+            db.executemany("INSERT INTO proxy_request_logs VALUES ('codex','proxy',?,'a',200,?)",
+                           [("codex_" + sender, n) for n in range(78)])
+            db.commit()
+            self.assertEqual(monitor.inspect(sender)["stage"], "handoff")
+            ticket = monitor.claim(sender, file)
+            self.assertRegex(ticket, "^[0-9a-f]{24}$")
+            self.assertNotIn(ticket, keys)
+            self.assertNotEqual(ticket, monitor.key_for(sender))
+            keys.add(ticket)
+            self.assertEqual(monitor.claim(sender, file), "DUPLICATE")
+            self.assertEqual(monitor.accept(sender, ticket, file), "SAME_THREAD")
+            self.assertEqual(monitor.accept(receiver, monitor.key_for(sender), file), "MISMATCH")
+            self.assertEqual(monitor.accept(receiver, ticket, file), "ACCEPTED")
+            self.assertEqual(monitor.check(sender), "ACK")
+            self.assertEqual(monitor.inspect(receiver)["stage"], "continue")
+            self.assertIsNone(monitor.inspect(receiver)["proxy_requests"])
+            self.assertEqual(monitor.task(receiver, self.root)["task_id"], original["task_id"])
+            with self.assertRaisesRegex(ValueError, "frozen"):
+                monitor.save(sender, self.root)
+            self.write_task(receiver, "进行中")
+            self.assertEqual(self.write_task(receiver)["file"], file)
+            sender = receiver
+        self.write_task(sender, "已完成")
+        self.assertNotEqual(monitor.task(sender, self.root)["task_id"], original["task_id"])
+        self.assertIn("已完成", Path(file).read_text("utf8"))
+
+    def test_single_consumer_and_tamper_check(self):
+        doc = Path(self.write_task(self.sid)["file"])
+        key = monitor.claim(self.sid, doc)
+        original = doc.read_bytes()
+        doc.write_bytes(original + b"changed")
+        self.assertEqual(monitor.accept(str(uuid.uuid4()), key, doc), "MISMATCH")
+        self.assertEqual(monitor.check(self.sid), "UNCONFIRMED")
+        doc.write_bytes(original)
+        consumers = [str(uuid.uuid4()) for _ in range(6)]
+        with ThreadPoolExecutor(6) as pool:
+            outcomes = list(pool.map(lambda sid: monitor.accept(sid, key, doc), consumers))
+        self.assertEqual(outcomes.count("ACCEPTED"), 1)
+        self.assertEqual(outcomes.count("DUPLICATE"), 5)
+        for sid, result in zip(consumers, outcomes):
+            self.assertEqual(bool(monitor.task_info(sid)), result == "ACCEPTED")
+
+    def test_atomic_save_and_invalid_draft(self):
+        info = self.write_task(self.sid, "进行中", "正文提到待接手")
+        doc = Path(info["file"])
+        draft = Path(info["draft"])
+        initial = doc.read_bytes()
+        with self.assertRaisesRegex(ValueError, "pending"):
+            monitor.claim(self.sid, doc)
+        draft.write_bytes(b"incomplete")
+        with self.assertRaisesRegex(ValueError, "status"):
+            monitor.save(self.sid, self.root)
+        draft.write_bytes(initial + b"revision")
+        with patch.object(monitor.os, "replace", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                monitor.save(self.sid, self.root)
+        self.assertEqual(doc.read_bytes(), initial)
+        self.assertEqual(list(doc.parent.glob("*.tmp")), [])
+        with self.assertRaisesRegex(ValueError, "different task directory"):
+            monitor.save(self.sid, doc.parent)
+
+    def test_legacy_pending_note_unmodified(self):
+        index = self.root / "HANDOFF.md"
+        index.write_text("待接手", encoding="utf8")
+        legacy = str(uuid.uuid4())
+        key = monitor.claim(legacy, index)
+        info = self.write_task(self.sid)
+        self.assertFalse(info["indexed"])
+        self.assertEqual(index.read_text("utf8"), "待接手")
+        self.assertEqual(monitor.accept(str(uuid.uuid4()), key, index), "ACCEPTED")
+
+    def test_legacy_prose_does_not_hide_task_index(self):
+        index = self.root / "HANDOFF.md"
+        original = "# 已结束\n状态「已完成」\n文档示例中曾提到待接手。\n"
+        index.write_text(original, encoding="utf8")
+        info = self.write_task(self.sid)
+        self.assertTrue(info["indexed"])
+        self.assertTrue(index.read_text("utf8").startswith(original))
+
+    def test_draft_boundaries_before_threshold(self):
+        self.event["cwd"] = str(self.root)
+        info = self.write_task(self.sid)
+        other = self.write_task(str(uuid.uuid4()))
+        self.assertFalse(self.run_tool("apply_patch", NOTE.replace("HANDOFF.md", "work.py")))
+        self.assertFalse(self.run_tool("apply_patch", NOTE.replace("HANDOFF.md", info["draft"])))
+        for name in [info["file"], other["draft"], other["file"]]:
+            self.denied(self.run_tool("apply_patch", NOTE.replace("HANDOFF.md", name)))
+
+    def test_unsaved_draft_and_wrong_directory(self):
+        info = self.write_task(self.sid)
+        doc, draft = Path(info["file"]), Path(info["draft"])
+        draft.write_bytes(doc.read_bytes() + b"unsaved")
+        self.assertEqual(monitor.claim(self.sid, doc), "UNSAVED")
+        self.assertEqual(monitor.claim(self.sid, doc, doc.parent), "MISMATCH")
+        monitor.save(self.sid, self.root)
+        ticket = monitor.claim(self.sid, doc, self.root)
+        successor = str(uuid.uuid4())
+        self.assertEqual(monitor.accept(successor, ticket, doc, doc.parent), "MISMATCH")
+        self.assertIsNone(monitor.task_info(successor))
+        self.assertEqual(monitor.check(self.sid), "UNCONFIRMED")
+        draft.write_bytes(doc.read_bytes() + b"changed after claim")
+        self.assertEqual(monitor.accept(successor, ticket, doc, self.root), "MISMATCH")
+        self.assertIsNone(monitor.task_info(successor))
+        draft.write_bytes(doc.read_bytes())
+        self.assertEqual(monitor.accept(successor, ticket, doc, self.root), "ACCEPTED")
+
+    def test_failure_to_index_does_not_lose_published_record(self):
+        with patch.object(monitor, "index_task", side_effect=PermissionError("index busy")):
+            info = self.write_task(self.sid)
+        self.assertFalse(info["indexed"])
+        self.assertTrue(Path(info["file"]).is_file())
+        self.assertTrue(monitor.save(self.sid, self.root)["indexed"])
+        self.assertEqual(monitor.task_info(self.sid)["file"], info["file"])
+
+    def test_parallel_claim_for_managed_record(self):
+        doc = self.write_task(self.sid)["file"]
+        with ThreadPoolExecutor(5) as pool:
+            codes = list(pool.map(lambda _: monitor.claim(self.sid, doc), range(5)))
+        self.assertEqual(codes.count("DUPLICATE"), 4)
+        self.assertEqual(len(list(monitor.STATE.glob("*.source"))), 1)
+        with self.assertRaisesRegex(ValueError, "frozen"):
+            monitor.task(self.sid, self.root)
+        self.assertFalse(self.run_tool("mcp__codex_app__create_thread", tool_use_id="first"))
+        self.denied(self.run_tool("mcp__codex_app__create_thread", tool_use_id="retry"))
+
+    def test_managed_hook_at_urgent_threshold(self):
+        self.rounds(99)
+        self.event["cwd"] = str(self.root)
+        info = self.write_task(self.sid)
+        other = self.write_task(str(uuid.uuid4()))
+        draft = Path(info["draft"]).relative_to(self.root).as_posix()
+        for cmd in [COMMAND + "task", COMMAND + "save", f'cat "{draft}"',
+                    f'Get-Content -LiteralPath "{draft}" -Encoding UTF8']:
+            self.assertFalse(self.run_tool(command=cmd), cmd)
+        self.assertFalse(self.run_tool("apply_patch", NOTE.replace("HANDOFF.md", draft)))
+        for name in [info["file"], other["file"], other["draft"], "HANDOFF.md"]:
+            self.denied(self.run_tool("apply_patch", NOTE.replace("HANDOFF.md", name)))
+        self.denied(self.run_tool(command=COMMAND + "save extra"))
+        self.denied(self.run_tool(command=COMMAND + "task; git push"))
+        monitor.claim(self.sid, info["file"])
+        self.denied(self.run_tool(command=COMMAND + "save"))
+        self.denied(self.run_tool("apply_patch", NOTE.replace("HANDOFF.md", draft)))
+        self.assertFalse(self.run_tool(command=COMMAND + "check --wait"))
+
+    def test_cli_in_separate_processes(self):
+        project = self.root / "多任务 project"
+        project.mkdir()
+
+        def cli(sid, *args):
+            env = dict(os.environ, CODEX_HOME=str(self.root), CODEX_THREAD_ID=sid)
+            return subprocess.check_output([sys.executable, "-I", monitor.__file__, *args],
+                                           cwd=project, env=env, text=True).strip()
+
+        def start(sid):
+            info = json.loads(cli(sid, "task"))
+            Path(info["draft"]).write_text("# 标题\n状态「待接手」\n", encoding="utf8")
+            self.assertTrue(json.loads(cli(sid, "save"))["indexed"])
+            return info
+
+        sessions = [self.sid, str(uuid.uuid4()), str(uuid.uuid4())]
+        with ThreadPoolExecutor(3) as pool:
+            tasks = list(pool.map(start, sessions))
+        index = (project / "HANDOFF.md").read_text("utf8")
+        for info in tasks:
+            self.assertIn(info["task_id"], index)
+        doc = tasks[0]["file"]
+        ticket = cli(self.sid, "claim", doc)
+        successor = str(uuid.uuid4())
+        self.assertEqual(cli(successor, "accept", ticket, doc), "ACCEPTED")
+        self.assertEqual(cli(self.sid, "check", "--wait"), "ACK")
+        self.assertEqual(json.loads(cli(successor, "task")), tasks[0])
