@@ -61,15 +61,19 @@ python3 -B -X utf8 app.py --no-browser --web-root dist
 
 Node.js 仅用于 Vite 开发、构建和前端测试。当前页面保持原有无框架实现，Vue 3 可以在后续组件化重构时逐步引入。
 
-## Codex 交接提醒（可选）
+## Codex 交接与工具限制（可选）
 
-[AGENTS.md](AGENTS.md) 记录协作和交接规则。[项目钩子](.codex/hooks.json) 在提交提示和工具执行后调用 [监控脚本](.codex/handoff/monitor.py)。查询页面独立运行，无需启用钩子。
+[AGENTS.md](AGENTS.md) 记录协作和交接规则。[项目钩子](.codex/hooks.json) 在提交提示、工具执行前和执行后调用 [监控脚本](.codex/handoff/monitor.py)。查询页面独立运行，无需启用钩子。
 
-在可信的 Git 工作区内，先审阅脚本和命令，再在 Codex 的钩子设置中确认。若已在用户级配置同一套提醒，只启用一份即可。钩子需要 Git 和 Python 3.9+，Windows 使用 `python`，macOS 和 Linux 使用 `python3`。
+在可信的 Git 工作区内，先审阅脚本和命令，再在 Codex 的钩子设置中确认。若已在用户级配置同一套钩子，只启用一份即可。钩子需要 Git 和 Python 3.9+，Windows 使用 `python`，macOS 和 Linux 使用 `python3`。
 
-监控脚本读取当前 Codex 会话的用量记录，并以只读方式查询本机 CC Switch 数据库。缺少数据库时仍可按会话记录估算。脚本在第 70、75、78 轮分别提示保存进度、准备交接和正式交接。上下文用量和供应商变化的处理见 [第 7 章](AGENTS.md#7-动态预警与自动交接)。钩子只发出提醒，自动创建接续会话还需要用户授权和客户端支持。
+监控脚本读取当前 Codex 会话的用量记录，并以只读方式查询本机 CC Switch 数据库。缺少数据库时仍可按会话记录估算。脚本在第 70、75、78 轮分别提示保存进度、准备交接和正式交接。上下文用量和供应商变化的处理见 [第 7 章](AGENTS.md#7-动态预警与自动交接)。旧会话追加开发需求沿用累计读数。自动创建接续会话仍需用户授权、客户端支持和助手执行。
 
-在设置了 `CODEX_THREAD_ID` 的 Codex 终端中，从仓库根目录执行 `python -I .codex/handoff/monitor.py status` 即可查看读数。交接回执存放在 `$CODEX_HOME/handoff/claims/`，默认位于 `~/.codex/handoff/claims/`。请将回执、`HANDOFF.md` 和本地配置保留在本机。
+启用前请审核三条命令。新增的 PreToolUse 需要单独确认。第 78 轮起，主会话的常规命令、业务补丁和无关工具会被拒绝。仍可单独读取 AGENTS.md、HANDOFF.md，用 apply_patch 只新增或更新 HANDOFF.md，执行监控命令、匹配项目、创建接续会话及核对回执。第 85 轮起不再放行 Git 状态检查，第 90 轮起在追加请求或拒绝业务工具时发出紧急警告。已申请交接的旧会话冻结写入。使用 check --wait 可在一次调用内等候回执，最长 45 秒。
+
+这些限制只覆盖客户端交给钩子检查的工具，无法阻止所有模型请求。读数缺失时仍需按规则独立计轮。没有桌面端创建能力时，保留交接文件并手动恢复。运行 `python -m unittest tests.test_handoff` 可用临时目录验证交接流程，不会创建真实接续会话。
+
+在设置了 `CODEX_THREAD_ID` 的 Codex 终端中，从仓库根目录执行 `python -I .codex/handoff/monitor.py status` 即可查看读数。交接申请、创建尝试标记和回执存放在 `$CODEX_HOME/handoff/claims/`，默认位于 `~/.codex/handoff/claims/`。创建结果不明时应先核查会话，避免重复创建。请将这些记录、`HANDOFF.md` 和本地配置保留在本机。
 
 ## 验证
 

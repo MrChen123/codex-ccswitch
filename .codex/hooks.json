@@ -23,6 +23,18 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$(git rev-parse --show-toplevel)/.codex/handoff/monitor.py\" hook",
+            "timeout": 5,
+            "commandWindows": "python -I -c \"import runpy, subprocess; root = subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], encoding='utf-8').rstrip(); runpy.run_path(root + '/.codex/handoff/monitor.py', run_name='__main__')\" hook"
+          }
+        ]
+      }
     ]
   }
 }
