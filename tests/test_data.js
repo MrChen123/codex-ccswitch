@@ -101,7 +101,9 @@ test("combined sessions use one whole-session basis, never sums, maxima or subtr
   assert.equal(s.proxy.count, 2);
   assert.equal(s.proxy.failed, 1);
   assert.equal(s.switches, 1);
-  assert.equal(s.direct, undefined); // No evidence for an exact direct metric.
+  assert.equal(s.direct.count, 2); // Both imports have distinct usage from the proxy.
+  assert.equal(s.direct.cost, 500);
+  assert.equal(s.direct.input, 3000);
   assert.deepEqual(s.rows.map(r => r.round), [1, 2]);
   assert.deepEqual(s.proxyRows.map(r => r.round), [1, 2]);
   assert.equal(r.providers.length, 2);
@@ -113,6 +115,35 @@ test("combined sessions use one whole-session basis, never sums, maxima or subtr
   assert.equal(all.totals.cost, 530);
   assert.equal(all.proxyTotals.count, 3);
   assert.equal(all.list.find(s => s.group.key === "proxy-only").basis, "proxy");
+  assert.equal(all.list.find(s => s.group.key === "proxy-only").direct, null);
+  assert.equal(all.list.find(s => s.group.key === "import-only").direct.input, 30);
+});
+
+test("direct estimates consume one proxy per matching import before filtering", () => {
+  const entry = (time, fields) => row({ time, model: "m", p: null, source: "codex_session", ...fields });
+  const proxy = (time, fields) => entry(time, { p: 0, source: "proxy", ...fields });
+  const group = Data.sessions([
+    entry(10), entry(11), proxy(70, { id: "codex_" + id }),
+    proxy(100), entry(161), // beyond the tolerance
+    entry(300, { model: "other" }), proxy(300),
+    entry(400), proxy(400, { cache: 51 }),
+    entry(500), proxy(500, { status: 429 }),
+    entry(600), proxy(600, { valid: false }),
+    entry(700, { input: 0, cache: 0 }), proxy(700, { input: 0, cache: 0 }),
+    entry(800), proxy(800, { id: "another" }),
+  ], true).find(g => g.key === id);
+  const full = Data.summarize(group);
+  assert.equal(full.count, 9);
+  assert.equal(full.proxy.count, 7);
+  assert.equal(full.direct.count, 8);
+  assert.equal(full.direct.cost, 8 * 123);
+  assert.equal(full.direct.cache, 350);
+  assert.deepEqual(full.directRows.map(r => r.round), [2, 3, 4, 5, 6, 7, 8, 9]);
+  const slice = Data.filter([group], { range: [10, 11] }).list[0];
+  assert.equal(slice.direct.count, 0);
+  assert.equal(slice.imported.count, 1);
+  assert.equal(slice.proxy.count, 0);
+  assert.equal(Data.filter([group], { range: [11, 12] }).list[0].direct.count, 1);
 });
 
 test("combined time filters retain the complete-session basis and source numbering", () => {
@@ -138,6 +169,8 @@ test("combined provider and failure filters operate on attributable proxy traffi
   assert.equal(r.totals.failed, 1);
   assert.equal(r.list[0].basis, "proxy_filtered");
   assert.equal(r.list[0].imported.count, 0);
+  assert.equal(r.list[0].direct, null);
+  assert.deepEqual(r.list[0].directRows, []);
   assert.equal(r.list[0].rows[0].round, 2);
   assert.equal(r.providers[0].p, 1);
   assert.equal(r.providers[0].count, 1);

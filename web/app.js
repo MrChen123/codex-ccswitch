@@ -30,7 +30,8 @@ let restoredScroll = 0;
 const combined = () => $("source").value === "all";
 const proxy = () => $("source").value !== "codex_session";
 const basisLabel = s => s.basis === "codex_session" ? "会话日志" : s.basis === "proxy_filtered" ? "供应商代理范围" : "仅代理记录";
-const combinedNote = "总数据按会话优先采用会话日志，无日志时采用代理记录；两来源不相加。会话日志可能含代理，无法独立核实直连量，也无法确认代理逐条重叠。总览条目不代表精确 API 请求总数，可能遗漏重试与失败。";
+const combinedNote = "直连（估算）仅统计未匹配到可见代理请求的会话日志。总览优先使用会话日志，缺少日志时使用代理记录，两来源不相加。";
+const directUnavailable = s => s.basis === "proxy_filtered" ? "供应商筛选仅含代理" : "当前范围无会话日志";
 
 function notice(message) {
   $("error").textContent = message;
@@ -164,10 +165,12 @@ function sessionTable() {
       <td class="num" title="${num(s.validCache)} / ${num(s.validInput)}">${percent(s.hit)}</td>
       <td class="num" title="${money(s.cost,true)}">${amount(s)}</td>
       <td class="flags"><div class="tags">${badges.join("") || '<span class="muted">—</span>'}</div></td>
-    </tr>` + (combined() ? `<tr class="source-row" data-open="${i}">
-      <td colspan="3"><span>↳ 直连</span> <small>待核实</small></td><td class="num">—</td>
-      <td>日志未提供逐请求路由</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td></td>
-    </tr><tr class="source-row" data-open="${i}">
+    </tr>` + (combined() ? `<tr class="source-row" data-open="${i}" data-route="direct">
+      <td colspan="3"><span>↳ 直连（估算）</span></td><td class="num">${s.direct ? num(s.direct.count) : "—"}</td>
+      <td>${s.direct ? "未匹配代理的日志" : directUnavailable(s)}</td>
+      <td class="num">${peak(s.direct?.peak)}</td><td class="num">${percent(s.direct?.hit)}</td>
+      <td class="num">${s.direct ? amount(s.direct) : "—"}</td><td></td>
+    </tr><tr class="source-row" data-open="${i}" data-route="proxy">
       <td colspan="3"><span>↳ 代理</span></td><td class="num">${num(s.proxy.count)}</td>
       <td><div class="tags">${s.providers.map(p => `<span class="tag">${providerName(p.p)} ×${num(p.count)}</span>`).join("") || "无可见代理记录"}</div></td>
       <td class="num">${peak(s.proxy.peak)}</td><td class="num">${percent(s.proxy.hit)}</td><td class="num">${amount(s.proxy)}</td><td></td>
@@ -280,12 +283,12 @@ function sourceSummary(s) {
   const cells = stat => [num(stat.count), num(stat.input), num(stat.cache), num(stat.output), num(stat.failed), amount(stat)]
     .map(value => `<td class="num">${value}</td>`).join("");
   const body = `<tr><td>总数据 · ${esc(basisLabel(s))}</td>${cells(s)}</tr>
-    <tr><td>↳ 直连（待核实）</td>${'<td class="num">—</td>'.repeat(6)}</tr>
+    <tr><td>↳ 直连（估算）</td>${s.direct ? cells(s.direct) : '<td class="num">—</td>'.repeat(6)}</tr>
     <tr><td>↳ 代理</td>${cells(s.proxy)}</tr>`;
   return `<section class="source-summary" aria-label="直连与代理子数据">
     <div class="bar"><h3>同会话总数据与子数据</h3><p>${combinedNote}</p>
     ${s.basis === "proxy_filtered" ? "<p>已筛选供应商，总数据仅使用匹配的代理记录。</p>" : ""}
-    <p>本范围会话日志 ${num(s.imported.count)} 条，代理 ${num(s.proxy.count)} 条；子数据不作加法。直连的“—”表示无法确认，不是零。</p></div>
+    <p>${s.direct ? `会话日志 ${num(s.imported.count)} 条，其中 ${num(s.imported.count - s.direct.count)} 条疑似代理重复，直连估算 ${num(s.direct.count)} 条。` : directUnavailable(s) + "，直连显示为“—”。"} 代理记录 ${num(s.proxy.count)} 条。</p></div>
     ${table(["来源 / 口径", "#条目数", "#输入 Token", "#缓存读取", "#输出 Token", "#失败", "#费用"], body)}</section>`;
 }
 
@@ -293,7 +296,11 @@ function requestView(s) {
   if (!combined()) return requests(s);
   const tabs = `<div class="actions bar" role="group" aria-label="明细来源">${[["total", "总数据"], ["direct", "直连"], ["proxy", "代理"]]
     .map(([key, label]) => `<button data-detail-source="${key}" aria-pressed="${detailSource === key}">${label}</button>`).join("")}</div>`;
-  if (detailSource === "direct") return tabs + '<div class="empty">无法从现有日志独立识别直连请求。请在总数据中查看会话日志；它可能包含代理请求。</div>';
+  if (detailSource === "direct") {
+    if (!s.direct) return tabs + `<div class="empty">${directUnavailable(s)}，无法估算直连。</div>`;
+    if (!s.direct.count) return tabs + '<div class="empty">会话日志均已匹配到代理记录，直连估算为 0 条。</div>';
+    return tabs + requests({ ...s, rows: s.directRows }, false);
+  }
   const selected = detailSource === "proxy" ? { ...s, ...s.proxy, rows: s.proxyRows } : s;
   return tabs + requests(selected, detailSource === "proxy" || s.basis !== "codex_session");
 }
@@ -562,6 +569,7 @@ $("results").addEventListener("click", event => {
   if (row && window.getSelection().isCollapsed) {
     restoredScroll = row.closest(".scroll").scrollTop;
     active = report.list[Number(row.dataset.open)];
+    detailSource = row.dataset.route || "total";
     draw();
     $("panel").scrollIntoView({ block: "nearest" });
   }
@@ -573,6 +581,21 @@ $("results").addEventListener("change", event => {
     updateRequests();
   }
 });
+
+async function readSnapshot(source) {
+  const response = await fetch("/api/" + source, { headers: { "X-Viewer": "local" } });
+  // A still-running older Python service serves the new JS but lacks /api/all.
+  if (source === "all" && response.status === 404) {
+    const [proxyData, imports] = await Promise.all([readSnapshot("proxy"), readSnapshot("codex_session")]);
+    const rows = [
+      ...proxyData.rows.map(row => ({ ...row, source: "proxy" })),
+      ...imports.rows.map(row => ({ ...row, source: "codex_session", p: null })),
+    ].sort((a, b) => a.time - b.time);
+    return { source, rows, providers: proxyData.providers, updated: Math.min(proxyData.updated, imports.updated) };
+  }
+  if (!response.ok) throw new Error(response.status === 503 ? await response.text() : "本地查询服务不可用。");
+  return response.json();
+}
 
 async function load(automatic = false) {
   if (automatic && (!$("autoRefresh").checked || $("results").getAttribute("aria-busy") === "true")) return;
@@ -604,9 +627,7 @@ async function load(automatic = false) {
     $("panel").hidden = true;
   }
   try {
-    const response = await fetch("/api/" + source, { headers: { "X-Viewer": "local" } });
-    if (!response.ok) throw new Error(response.status === 503 ? await response.text() : "本地查询服务不可用。");
-    const data = await response.json();
+    const data = await readSnapshot(source);
     if (current !== seq || (automatic && !$("autoRefresh").checked)) return;
     const previous = snapshot;
     const namesChanged = !previous || JSON.stringify(data.providers) !== JSON.stringify(previous.providers);

@@ -25,6 +25,33 @@ const Data = (() => {
     }
   }
 
+  // Imports have no route field. Mark likely duplicates once on the full
+  // timeline so filtering out a proxy never turns its import into a direct call.
+  function markProxyMatches(imported, proxy) {
+    const tolerance = 60; // seconds, the two clocks may record different stages
+    const eligible = r => r.status >= 200 && r.status < 300 && r.model &&
+      r.valid && r.input > 0 && r.output > 0;
+    const signature = r => JSON.stringify([r.model, r.input, r.output, r.cache]);
+    const buckets = new Map();
+    for (const r of proxy) {
+      if (!eligible(r)) continue;
+      const key = signature(r);
+      if (!buckets.has(key)) buckets.set(key, { times: [], next: 0 });
+      buckets.get(key).times.push(r.time);
+    }
+    // Both streams are chronological. Consume each eligible proxy at most once.
+    for (const r of imported) {
+      if (!eligible(r)) continue;
+      const bucket = buckets.get(signature(r));
+      if (!bucket) continue;
+      while (bucket.times[bucket.next] < r.time - tolerance) bucket.next++;
+      if (bucket.times[bucket.next] <= r.time + tolerance) {
+        r.proxyMatch = true;
+        bucket.next++;
+      }
+    }
+  }
+
   // The API orders by timestamp and SQLite rowid. Number before filtering so
   // a request keeps its position when drilling into a single provider or day.
   function sessions(rows, combined = false) {
@@ -43,6 +70,7 @@ const Data = (() => {
         .map((row, i) => ({ ...row, round: row.id ? i + 1 : null }));
       group.proxyRows = numbered("proxy");
       group.importedRows = numbered("codex_session");
+      if (group.id) markProxyMatches(group.importedRows, group.proxyRows);
       group.combined = true;
       // Import entries may include proxied requests. Prefer one source for the
       // entire session, never add sources or infer direct traffic by subtraction.
@@ -101,10 +129,12 @@ const Data = (() => {
   function summarize(group, rows = group.rows, proxyRows = group.proxyRows, importedRows = group.importedRows, basis = group.basis) {
     const visible = group.combined ? [...rows, ...proxyRows, ...importedRows] : rows;
     const proxy = group.combined ? stats(proxyRows) : null;
+    const directRows = group.combined ? importedRows.filter(r => !r.proxyMatch) : [];
     return {
       ...stats(rows), group, rows, providers: providers(proxyRows || rows),
       ...(group.combined ? { basis, proxyRows, importedRows,
-        proxy, imported: stats(importedRows), switches: proxy.switches } : {}),
+        proxy, imported: stats(importedRows), switches: proxy.switches,
+        directRows, direct: importedRows.length ? stats(directRows) : null } : {}),
       start: visible.reduce((value, row) => Math.min(value, row.time), Infinity),
       end: visible.reduce((value, row) => Math.max(value, row.time), -Infinity),
     };
