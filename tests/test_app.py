@@ -67,6 +67,25 @@ class ViewerTests(unittest.TestCase):
                                    "WHERE app_type='codex' AND data_source='proxy'").fetchone()[0]
             self.assertEqual(count, 36)
 
+    def test_combined_snapshot_preserves_sources_without_adding_or_leaking(self):
+        data = app.snapshot(self.db, "all")
+        self.assertEqual(data["source"], "all")
+        proxy = [r for r in data["rows"] if r["source"] == "proxy"]
+        imported = [r for r in data["rows"] if r["source"] == "codex_session"]
+        self.assertEqual(proxy, app.snapshot(self.db)["rows"])
+        self.assertEqual(imported, app.snapshot(self.db, "codex_session")["rows"])
+        self.assertEqual(len(proxy), 34)
+        self.assertEqual(len(imported), 1)
+        self.assertNotIn("removed-only", {r["id"] for r in data["rows"]})
+        self.assertNotIn("DO-NOT-RETURN", json.dumps(data))
+        self.assertEqual(data["providers"], app.snapshot(self.db)["providers"])
+        with closing(sqlite3.connect(self.db)) as writer:
+            writer.execute("DELETE FROM providers WHERE app_type='codex'")
+            writer.commit()
+        remaining = app.snapshot(self.db, "all")
+        self.assertEqual(remaining["rows"], imported)
+        self.assertEqual(remaining["providers"], [])
+
     def test_readonly_and_wal(self):
         with closing(sqlite3.connect(self.db)) as writer:
             writer.execute("PRAGMA journal_mode=WAL")
@@ -129,6 +148,9 @@ class ViewerTests(unittest.TestCase):
                 self.assertEqual(code, 200)
                 self.assertEqual(len(json.loads(api)["rows"]), 34)
                 self.assertNotIn(b"DO-NOT-RETURN", api)
+                code, api = get("/api/all", **{"X-Viewer": "local"})
+                self.assertEqual(code, 200)
+                self.assertEqual(len(json.loads(api)["rows"]), 35)
                 server.db = self.db.with_name("missing.db")
                 self.assertEqual(get("/api/proxy", **{"X-Viewer": "local"})[0], 503)
             finally:

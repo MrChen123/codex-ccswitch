@@ -159,6 +159,12 @@ tbody tr:hover:nth-child(n) { background: #edf5ff; }
 tbody tr:last-child td { border-bottom: 0; }
 .num { text-align: right; }
 .session { cursor: pointer; }
+.source-row { cursor: pointer; color: var(--muted); font-size: 12px; }
+.source-row td { padding-block: 5px; background: #f7f9fd; }
+.source-row td:first-child { padding-left: 38px; }
+.source-summary { margin-top: 12px; border-top: 1px solid var(--line); }
+.source-summary p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+[data-detail-source][aria-pressed="true"] { color: var(--blue); border-color: var(--blue); background: #eef4ff; }
 .session td { padding: 9px 10px; }
 .session td:first-child { padding-left: 12px; }
 .session-list th:first-child { padding-left: 36px; }

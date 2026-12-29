@@ -24,6 +24,10 @@ async function run() {
   const $ = selector => doc.querySelector(selector);
   const text = selector => $(selector).textContent;
   const click = selector => $(selector).click();
+  check($("#source").value === "all" && !!$(".source-row"), "默认未显示同会话总览和子数据");
+  $("#source").value = "proxy";
+  $("#source").dispatchEvent(new Event("change", { bubbles: true }));
+  await settle(() => $("#results").getAttribute("aria-busy") === "false");
   check(frame.contentWindow.getComputedStyle($("#cards")).display === "grid" &&
     $("#refresh svg").getBoundingClientRect().width === 15, "查询页样式未生效");
   check(!!$("#restartCodex") && text("#restartCodex") === "重启 Codex", "重启 Codex 按钮缺失");
@@ -320,6 +324,40 @@ async function run() {
   }
   click("#reset");
   checkProxyScope();
+  change("#source", "all");
+  await settle(() => $("#results").getAttribute("aria-busy") === "false");
+  check(text("#cards .stat:nth-child(2) b") === "32", "总览将可能重叠的来源直接相加");
+  check(doc.querySelectorAll(".session").length === 2 && doc.querySelectorAll(".source-row").length === 4, "同会话未归并或子行不完整");
+  check(text("#info").includes("两来源不相加") && text(".source-row").includes("直连") && text(".source-row").includes("待核实"), "缺少总量及直连口径说明");
+  change("#query", "000000000002");
+  check(doc.querySelectorAll(".session").length === 1 && text(".session").includes("会话日志"), "同一 ID 没有统一总数据");
+  for (const width of [1382, 390]) {
+    frame.width = String(width);
+    await settle(() => frame.contentWindow.innerWidth === width);
+    check(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1, "总览页面整体溢出");
+    click(".session .open");
+    const sourceRows = doc.querySelectorAll(".source-summary tbody tr");
+    check(sourceRows.length === 3 && sourceRows[0].cells[1].textContent === "1" &&
+      sourceRows[1].cells[1].textContent === "—" && sourceRows[2].cells[1].textContent === "2", "总数据/直连/代理条目数错误");
+    check(doc.querySelectorAll(".round-list tbody tr").length === 1, "总数据明细包含重复代理记录");
+    click('[data-detail-source="proxy"]');
+    check(doc.querySelectorAll(".round-list tbody tr").length === 2 && text(".round-list").includes("供应商"), "代理子数据明细错误");
+    click('[data-detail-source="direct"]');
+    check(!$(".round-list") && text("#requests").includes("无法从现有日志独立识别直连"), "直连被误当成全部会话日志");
+    click('[data-action="back"]');
+  }
+  frame.width = "1382";
+  change("#provider", "1");
+  check(text("#info").includes("仅计算该供应商的代理记录") && text(".session").includes("供应商代理范围"), "总览供应商筛选口径错误");
+  click("#reset");
+  click("#providersTab");
+  check(text(".provider-pie h3").includes("代理合计 33 次") && shares() === "87.9%,9.1%,3.0%", "总览供应商分析混入未知路由日志");
+  click("#sessionsTab");
+  click(".session .open");
+  click('[data-detail-source="proxy"]');
+  const combinedTime = text("#updated");
+  await settle(() => text("#updated") !== combinedTime && !$("#refresh").disabled);
+  check($('[data-detail-source="proxy"]').getAttribute("aria-pressed") === "true", "总览刷新丢失明细来源");
   log("PASS · " + passed + " 项检查通过");
 }
 

@@ -77,3 +77,82 @@ test("last seven calendar days, previous day and inclusive end minute", () => {
   assert.equal(range[1] - range[0], 60);
   assert.throws(() => Data.timeRange("custom", "2026-12-28T10:04", "2026-12-28T10:03"));
 });
+
+const mixedGroups = Data.sessions([
+  row({ id: "CODEX_" + id, source: "codex_session", p: null, time: 8, input: 1000, cost: 200 }),
+  row({ source: "proxy", time: 9, input: 5000, cost: 900 }),
+  row({ source: "proxy", time: 10, p: 1, status: 429, reason: "限流", input: 0, cost: 0 }),
+  row({ source: "codex_session", p: null, time: 11, input: 2000, cost: 300 }),
+  row({ id: "proxy-only", source: "proxy", time: 12, input: 50, cost: 20 }),
+  row({ id: "import-only", source: "codex_session", p: null, time: 13, input: 30, cost: 10 }),
+], true);
+const mixedQuery = options => Data.filter(mixedGroups, { range: [0, 100], ...options });
+
+test("combined sessions use one whole-session basis, never sums, maxima or subtraction", () => {
+  const r = mixedQuery({ query: id });
+  assert.equal(r.count, 1);
+  const s = r.list[0];
+  assert.equal(s.group.id, "CODEX_" + id);
+  assert.equal(s.basis, "codex_session");
+  assert.equal(s.count, 2);
+  assert.equal(s.input, 3000); // Neither 8000 (sum) nor 5000 (max).
+  assert.equal(s.cost, 500);
+  assert.equal(s.proxy.input, 5000);
+  assert.equal(s.proxy.count, 2);
+  assert.equal(s.proxy.failed, 1);
+  assert.equal(s.switches, 1);
+  assert.equal(s.direct, undefined); // No evidence for an exact direct metric.
+  assert.deepEqual(s.rows.map(r => r.round), [1, 2]);
+  assert.deepEqual(s.proxyRows.map(r => r.round), [1, 2]);
+  assert.equal(r.providers.length, 2);
+  assert.equal(r.proxyTotals.cost, 900);
+  const all = mixedQuery({});
+  assert.equal(all.count, 3);
+  assert.equal(all.totals.count, 4);
+  assert.equal(all.totals.input, 3080);
+  assert.equal(all.totals.cost, 530);
+  assert.equal(all.proxyTotals.count, 3);
+  assert.equal(all.list.find(s => s.group.key === "proxy-only").basis, "proxy");
+});
+
+test("combined time filters retain the complete-session basis and source numbering", () => {
+  const r = mixedQuery({ query: id, range: [9, 11] });
+  const s = r.list[0];
+  assert.equal(s.basis, "codex_session");
+  assert.equal(s.count, 0);
+  assert.equal(s.input, 0);
+  assert.equal(s.proxy.count, 2);
+  assert.equal(s.start, 9);
+  assert.equal(s.end, 10);
+  assert.equal(s.group.rows.length, 2);
+  assert.equal(mixedQuery({ query: id, range: [11, 12] }).list[0].rows[0].round, 2);
+  const full = Data.summarize(s.group);
+  assert.equal(full.count, 2);
+  assert.equal(full.proxy.count, 2);
+  assert.equal(full.imported.count, 2);
+});
+
+test("combined provider and failure filters operate on attributable proxy traffic", () => {
+  const r = mixedQuery({ query: id, provider: 1 });
+  assert.equal(r.totals.count, 1);
+  assert.equal(r.totals.failed, 1);
+  assert.equal(r.list[0].basis, "proxy_filtered");
+  assert.equal(r.list[0].imported.count, 0);
+  assert.equal(r.list[0].rows[0].round, 2);
+  assert.equal(r.providers[0].p, 1);
+  assert.equal(r.providers[0].count, 1);
+  assert.equal(mixedQuery({ kind: "failed" }).count, 1);
+  assert.equal(mixedQuery({ kind: "switch" }).count, 1);
+  assert.equal(mixedQuery({ provider: 8 }).count, 0);
+});
+
+test("combined unidentified rows cannot establish overlap or manufacture a session", () => {
+  const r = Data.filter(Data.sessions([
+    row({ id: "", source: "proxy" }),
+    row({ id: "", source: "codex_session", p: null }),
+  ], true), { range: [0, 100] });
+  assert.equal(r.count, 0);
+  assert.equal(r.totals.count, 2);
+  assert.equal(r.proxyTotals.count, 1);
+  assert.equal(r.list.length, 2);
+});

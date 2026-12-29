@@ -77,6 +77,76 @@ def verify(source):
               f"failed {total[2]}, cost {total[6] / 1e9:.7f} USD, hit {total[7]}")
 
 
+def verify_combined():
+    """An independent SQL source choice, without matching by time or token size."""
+    snapshot = app.snapshot(app.DEFAULT_DB, "all")
+    with closing(app.open_readonly(app.DEFAULT_DB)) as db:
+        normalized = "lower(trim(coalesce(r.session_id,'')))"
+        visible = f"""
+          WITH visible AS (
+            SELECT r.*, r.rowid AS seq, CASE WHEN substr({normalized},1,6)='codex_'
+                       THEN substr({normalized},7) ELSE {normalized} END AS k
+              FROM proxy_request_logs r
+             WHERE r.app_type='codex' AND (r.data_source='codex_session' OR
+                (r.data_source='proxy' AND r.provider_id IN
+                 (SELECT id FROM providers WHERE app_type='codex')))
+          )
+        """
+        keys = list(dict.fromkeys(r[0] for r in db.execute(visible +
+                    "SELECT provider_id FROM visible WHERE data_source='proxy' ORDER BY created_at,seq")))
+        cases, expected = [], []
+
+        def check(start=0, end=2**40, provider=None, query=""):
+            if provider is None:
+                choice = """SELECT * FROM visible v WHERE v.data_source='codex_session'
+                    OR v.k='' OR NOT EXISTS (SELECT 1 FROM visible i
+                        WHERE i.k=v.k AND i.data_source='codex_session')"""
+                params = []
+            else:
+                choice = "SELECT * FROM visible WHERE data_source='proxy' AND provider_id=?"
+                params = [keys[provider]]
+            params += [start, end]
+            where = " WHERE created_at>=? AND created_at<?"
+            if query:
+                where += " AND k=?"
+                params.append(query)
+            values = db.execute(visible + ", chosen AS (" + choice + ")" + """
+              SELECT count(*),count(distinct nullif(k,'')),
+                coalesce(sum(status_code NOT BETWEEN 200 AND 299),0),
+                coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),
+                coalesce(sum(cache_read_tokens),0),
+                coalesce(sum(cast(round(1e9 * total_cost_usd) as integer)),0),
+                1.0*sum(case when input_token_semantics=1 and cache_read_tokens between 0 and input_tokens
+                    then cache_read_tokens else 0 end) /
+                    sum(case when input_token_semantics=1 and cache_read_tokens between 0 and input_tokens
+                    then input_tokens else 0 end),
+                1.0*sum(status_code NOT BETWEEN 200 AND 299)/count(*)
+              FROM chosen
+            """ + where, params).fetchone()
+            cases.append(dict(range=[start, end], provider=provider, query=query))
+            expected.append(list(values))
+
+        check()
+        for provider in range(len(keys)):
+            check(provider=provider)
+        sample = db.execute(visible + "SELECT k,min(created_at),max(created_at) FROM visible "
+                            "WHERE k<>'' GROUP BY k HAVING count(distinct data_source)=2 "
+                            "ORDER BY max(created_at) DESC LIMIT 1").fetchone()
+        if sample:
+            check(query=sample[0])
+            check(start=sample[2] - 3600, end=sample[2] + 1, query=sample[0])
+        payload = json.dumps(dict(rows=snapshot["rows"], cases=cases)).encode()
+        actual = json.loads(subprocess.check_output(
+            ["node", "-e", JS.replace("Data.sessions(rows)", "Data.sessions(rows, true)")],
+            input=payload, cwd=app.ROOT))
+        for i, values in enumerate(expected):
+            if actual[i] != values:
+                sys.exit(f"all case {i} mismatch: {values} vs {actual[i]}")
+        print(f"all: {len(cases)} independent SQL checks passed. "
+              f"Log-first entries {actual[0][0]}, sessions {actual[0][1]} (not summed API requests).")
+
+
 if __name__ == "__main__":
     for src in ("proxy", "codex_session"):
         verify(src)
+    verify_combined()

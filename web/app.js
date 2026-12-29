@@ -25,8 +25,12 @@ const ROUND_LIMIT = 100;
 let snapshot, groups, report, filters, active, toastTimer, seq = 0;
 let providersView = false, byRate = false, showAll = false, onlyErrors = false, newest = true, page = 0;
 let statsMode = "today", statsReports = null;
+let detailSource = "total";
 let restoredScroll = 0;
-const proxy = () => $("source").value === "proxy";
+const combined = () => $("source").value === "all";
+const proxy = () => $("source").value !== "codex_session";
+const basisLabel = s => s.basis === "codex_session" ? "会话日志" : s.basis === "proxy_filtered" ? "供应商代理范围" : "仅代理记录";
+const combinedNote = "总数据按会话优先采用会话日志，无日志时采用代理记录；两来源不相加。会话日志可能含代理，无法独立核实直连量，也无法确认代理逐条重叠。总览条目不代表精确 API 请求总数，可能遗漏重试与失败。";
 
 function notice(message) {
   $("error").textContent = message;
@@ -50,7 +54,7 @@ function cardItems(view) {
   const s = view.totals;
   return [
     ["会话数", num(view.count)],
-    [proxy() ? "供应商请求总数" : "导入记录数", num(s.count), "匹配范围内的记录数，含失败和重试"],
+    [combined() ? "总览条目（日志优先）" : proxy() ? "供应商请求总数" : "导入记录数", num(s.count), combined() ? combinedNote : "匹配范围内的记录数，含失败和重试"],
     proxy() ? ["发生切换的会话", num(view.switches)] : ["输出 Token", num(s.output)],
     ["达到阈值的会话", num(view.high), "单次输入达到 272,000 Token"],
     ["估算总费用", amount(s), money(s.cost, true) + " USD"],
@@ -84,10 +88,11 @@ function overview() {
   const today = Data.filter(groups, { ...common, range: Data.timeRange("day") });
   const week = Data.filter(groups, { ...common, range: Data.timeRange("week") });
   const total = Data.filter(groups, { ...common, range: Data.timeRange("all") });
-  const missing = report.list.find(item => !item.group.id);
+  const missing = report.list.filter(item => !item.group.id).reduce((n, item) => n + item.count, 0);
   const notes = [];
+  if (combined()) notes.push(combinedNote, filters.provider == null ? "供应商分析仅计算代理记录。" : "已选择供应商：总览仅计算该供应商的代理记录，不分配会话日志。");
   if (!proxy()) notes.push("会话导入记录无供应商信息，与代理请求分开统计。");
-  if (missing) notes.push(num(missing.count) + " 条缺少 ID 的记录计入汇总，未计为独立会话。");
+  if (missing) notes.push(num(missing) + " 条缺少 ID 的记录计入汇总，未计为独立会话。");
   if (s.unknownUsage) notes.push(num(s.unknownUsage) + " 条输入口径不明，已从命中率和峰值中排除。");
   if (s.unknownCost) notes.push(num(s.unknownCost) + " 条记录缺少有效金额，已从费用中排除。");
   $("info").textContent = notes.join(" ");
@@ -95,7 +100,8 @@ function overview() {
   statsReports = { today, week, total };
   setStatsMode();
   $("count").textContent = "显示 " + report.count + " / " + groups.filter(g => g.id).length + " 个会话";
-  $("failCount").textContent = s.failed ? num(s.failed) + " 次失败" : "";
+  const failures = combined() ? report.proxyTotals.failed : s.failed;
+  $("failCount").textContent = failures ? num(failures) + " 次失败" : "";
 }
 
 function tabs() {
@@ -125,10 +131,11 @@ function roundBar(group, detail = false) {
   const status = remaining === 0 ? "已达上限" : remaining < 0
     ? "超出 " + num(-remaining) + " 轮" : "剩余 " + num(remaining) + " 轮";
   const title = (proxy() ? "完整会话" : "按完整会话的导入条目计") +
-    " " + num(current) + " 轮，上限 " + ROUND_LIMIT + " 轮，" + status;
+    " " + num(current) + " 轮，上限 " + ROUND_LIMIT + " 轮，" + status +
+    (combined() ? "。总览采用会话日志优先口径，非精确 API 请求数。" : "");
   return `<div class="round-bar ${state}" title="${title}">
     <div class="round-label">
-      <span>${detail ? "会话轮次　" : ""}<b>${num(current)}</b> / ${ROUND_LIMIT}</span>
+      <span>${detail ? combined() ? "总览进度　" : "会话轮次　" : ""}<b>${num(current)}</b> / ${ROUND_LIMIT}</span>
       ${detail || remaining <= 0 ? "<strong>" + status + "</strong>" : ""}
     </div>
     <progress max="${ROUND_LIMIT}" value="${Math.min(current, ROUND_LIMIT)}"
@@ -137,14 +144,15 @@ function roundBar(group, detail = false) {
 }
 
 function sessionTable() {
-  const heads = ["会话 ID", "会话轮次", "活动时段", proxy() ? "#请求数" : "#记录数",
-    proxy() ? "供应商轮次分布" : "模型", "#峰值上下文", "#缓存命中率", "#费用", "标记"];
+  const heads = ["会话 ID", combined() ? "总览进度" : "会话轮次", "活动时段", combined() ? "#总览条目" : proxy() ? "#请求数" : "#记录数",
+    combined() ? "总数据口径" : proxy() ? "供应商轮次分布" : "模型", "#峰值上下文", "#缓存命中率", "#费用", "标记"];
   const body = report.list.map((s, i) => {
     const badges = [];
     if (s.peak >= Data.LIMIT) badges.push('<span class="tag danger">≥272.0K 上下文</span>');
     if (s.switches) badges.push(`<span class="tag warn">切换 ${num(s.switches)} 次</span>`);
-    if (s.failed) badges.push(`<span class="tag danger">失败 ${num(s.failed)} 次</span>`);
-    const dist = proxy() ? s.providers.map(p => `<span class="tag">${providerName(p.p)} <b>×${num(p.count)}</b></span>`).join("")
+    if (s.failed) badges.push(`<span class="tag danger">${combined() ? "总览" : ""}失败 ${num(s.failed)} 次</span>`);
+    if (combined() && s.proxy.failed) badges.push(`<span class="tag danger">代理失败 ${num(s.proxy.failed)} 次</span>`);
+    const dist = combined() ? esc(basisLabel(s)) : proxy() ? s.providers.map(p => `<span class="tag">${providerName(p.p)} <b>×${num(p.count)}</b></span>`).join("")
       : [...new Set(s.rows.map(r => esc(r.model)))].join(" / ");
     const start = stamp(s.start), end = stamp(s.end);
     return `<tr class="session" data-open="${i}">
@@ -156,7 +164,14 @@ function sessionTable() {
       <td class="num" title="${num(s.validCache)} / ${num(s.validInput)}">${percent(s.hit)}</td>
       <td class="num" title="${money(s.cost,true)}">${amount(s)}</td>
       <td class="flags"><div class="tags">${badges.join("") || '<span class="muted">—</span>'}</div></td>
-    </tr>`;
+    </tr>` + (combined() ? `<tr class="source-row" data-open="${i}">
+      <td colspan="3"><span>↳ 直连</span> <small>待核实</small></td><td class="num">—</td>
+      <td>日志未提供逐请求路由</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td></td>
+    </tr><tr class="source-row" data-open="${i}">
+      <td colspan="3"><span>↳ 代理</span></td><td class="num">${num(s.proxy.count)}</td>
+      <td><div class="tags">${s.providers.map(p => `<span class="tag">${providerName(p.p)} ×${num(p.count)}</span>`).join("") || "无可见代理记录"}</div></td>
+      <td class="num">${peak(s.proxy.peak)}</td><td class="num">${percent(s.proxy.hit)}</td><td class="num">${amount(s.proxy)}</td><td></td>
+    </tr>` : "");
   }).join("");
   return table(heads, body, "session-list");
 }
@@ -184,7 +199,8 @@ const pieColors = ["#3168d8", "#09988c", "#e49121", "#8054c9", "#db5269", "#2894
 let pieMetric = "count";
 
 function providerPie() {
-  const total = report.totals[pieMetric];
+  const totals = combined() ? report.proxyTotals : report.totals;
+  const total = totals[pieMetric];
   const entries = [...report.providers].sort((a, b) => b[pieMetric] - a[pieMetric]);
   const metric = pieMetrics[pieMetric];
   const format = stat => pieMetric === "cost" ? amount(stat) : num(stat[pieMetric]) + " 次";
@@ -217,7 +233,7 @@ function providerPie() {
   ).join("");
   const empty = negative ? "含负费用，无法计算占比" : pieMetric === "failed" ? "当前范围没有失败请求" : "当前范围没有可分摊的费用";
   return `<section class="provider-pie" aria-label="供应商占比">
-    <div class="between"><h3>供应商${metric}占比 <small>合计 ${format(report.totals)}</small></h3>
+    <div class="between"><h3>供应商${metric}占比 <small>${combined() ? "代理" : ""}合计 ${format(totals)}</small></h3>
       <div class="pie-metrics" role="group" aria-label="饼图指标">${switches}</div></div>
     <div class="pie-content">
       ${drawable ? `<svg class="pie-plot" viewBox="0 0 200 200" role="img" aria-label="各供应商${metric}占比">${sectors.join("")}</svg>` :
@@ -228,22 +244,22 @@ function providerPie() {
 }
 
 function providerView() {
-  const s = report.totals;
+  const s = combined() ? report.proxyTotals : report.totals;
   return providerPie() + `<div class="between bar"><div>共 <b>${report.providers.length}</b> 家供应商　失败 ${num(s.failed)} / ${num(s.count)} 次　失败率 ${failRate(s)}</div>
     <button data-action="rate">${byRate ? "按请求数排序" : "按失败率排序"}</button></div>` + providerTable(report.providers);
 }
 
-function requests(s) {
+function requests(s, isProxy = proxy()) {
   const rows = onlyErrors ? s.rows.filter(row => row.reason) : [...s.rows];
   if (newest) rows.reverse();
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   page = Math.min(page, pages - 1);
   const hasAliases = s.group.id && s.rows.some(r => r.id !== s.group.id);
-  const heads = ["#轮次", "时间", ...(proxy() ? ["供应商"] : []), "模型", "状态",
+  const heads = ["#轮次", "时间", ...(isProxy ? ["供应商"] : []), "模型", "状态",
     "#输入", "#缓存读取", "#命中率", "#输出", "#费用", "#耗时", "失败原因", ...(hasAliases ? ["原始会话 ID"] : [])];
   const body = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(r =>
     `<tr><td class="num">${r.round ?? "—"}</td><td>${stamp(r.time)}</td>
-      ${proxy() ? "<td>" + providerName(r.p) + "</td>" : ""}<td>${esc(r.model)}</td>
+      ${isProxy ? "<td>" + providerName(r.p) + "</td>" : ""}<td>${esc(r.model)}</td>
       <td class="${r.reason ? "red" : "green"}">${r.status || "无状态码"}</td>
       <td class="num">${num(r.input)}</td><td class="num">${num(r.cache)}</td>
       <td class="num">${percent(r.valid && r.input ? r.cache / r.input : null)}</td>
@@ -251,20 +267,43 @@ function requests(s) {
       <td class="num">${r.latency == null ? "—" : num(r.latency) + " ms"}</td>
       <td>${esc(r.reason || "—")}</td>${hasAliases ? "<td>" + idLabel(r.id) + "</td>" : ""}</tr>`
   ).join("");
-  return `<div class="between bar"><h3>${proxy() ? "逐轮请求" : "逐条记录"} <small>共 ${num(rows.length)} 条</small></h3>
+  return `<div class="between bar"><h3>${isProxy ? "逐轮请求" : "逐条记录"} <small>共 ${num(rows.length)} 条</small></h3>
     <div class="actions"><label><input type="checkbox" id="errorsOnly" ${onlyErrors ? "checked" : ""}>只看失败</label>
       <button data-action="order">${newest ? "最新在前" : "最早在前"}</button>
       <button data-action="prev" ${!page ? "disabled" : ""}>上一页</button>
       <span>${page + 1} / ${pages}</span>
       <button data-action="next" ${page + 1 >= pages ? "disabled" : ""}>下一页</button>
-    </div></div>` + (rows.length ? table(heads, body, "round-list") : '<div class="empty">当前会话没有失败记录。</div>');
+    </div></div>` + (rows.length ? table(heads, body, "round-list") : '<div class="empty">当前范围没有匹配记录。</div>');
+}
+
+function sourceSummary(s) {
+  const cells = stat => [num(stat.count), num(stat.input), num(stat.cache), num(stat.output), num(stat.failed), amount(stat)]
+    .map(value => `<td class="num">${value}</td>`).join("");
+  const body = `<tr><td>总数据 · ${esc(basisLabel(s))}</td>${cells(s)}</tr>
+    <tr><td>↳ 直连（待核实）</td>${'<td class="num">—</td>'.repeat(6)}</tr>
+    <tr><td>↳ 代理</td>${cells(s.proxy)}</tr>`;
+  return `<section class="source-summary" aria-label="直连与代理子数据">
+    <div class="bar"><h3>同会话总数据与子数据</h3><p>${combinedNote}</p>
+    ${s.basis === "proxy_filtered" ? "<p>已筛选供应商，总数据仅使用匹配的代理记录。</p>" : ""}
+    <p>本范围会话日志 ${num(s.imported.count)} 条，代理 ${num(s.proxy.count)} 条；子数据不作加法。直连的“—”表示无法确认，不是零。</p></div>
+    ${table(["来源 / 口径", "#条目数", "#输入 Token", "#缓存读取", "#输出 Token", "#失败", "#费用"], body)}</section>`;
+}
+
+function requestView(s) {
+  if (!combined()) return requests(s);
+  const tabs = `<div class="actions bar" role="group" aria-label="明细来源">${[["total", "总数据"], ["direct", "直连"], ["proxy", "代理"]]
+    .map(([key, label]) => `<button data-detail-source="${key}" aria-pressed="${detailSource === key}">${label}</button>`).join("")}</div>`;
+  if (detailSource === "direct") return tabs + '<div class="empty">无法从现有日志独立识别直连请求。请在总数据中查看会话日志；它可能包含代理请求。</div>';
+  const selected = detailSource === "proxy" ? { ...s, ...s.proxy, rows: s.proxyRows } : s;
+  return tabs + requests(selected, detailSource === "proxy" || s.basis !== "codex_session");
 }
 
 function detail() {
   const s = showAll ? Data.summarize(active.group) : active;
-  const subset = active.count !== active.group.rows.length;
+  const subset = active.count !== active.group.rows.length || (combined() &&
+    (active.proxy.count !== active.group.proxyRows.length || active.imported.count !== active.group.importedRows.length));
   const summary = [
-    [proxy() ? "请求轮次" : "记录数", num(s.count)],
+    [combined() ? "总览条目" : proxy() ? "请求轮次" : "记录数", num(s.count)],
     ["缓存命中率", percent(s.hit)], ["输入 Token", num(s.input)],
     ["缓存读取", num(s.cache)], ["输出 Token", num(s.output)],
     ["估算费用", amount(s), money(s.cost, true) + " USD"],
@@ -276,11 +315,13 @@ function detail() {
   </div>
   <div class="detail-meta">${subset && !showAll ? "筛选内 " + num(s.count) + " / " + num(s.group.rows.length) + " 条" : "全部记录"} ·
     ${stamp(s.start)} 至 ${stamp(s.end)} · 峰值上下文 ${peak(s.peak)}
-    ${proxy() ? " · 切换 " + s.switches + " 次" : ""} · 失败 ${s.failed} 次（${failRate(s)}）</div>
+    ${proxy() ? " · " + (combined() ? "代理" : "") + "切换 " + s.switches + " 次" : ""} · ${combined() ? "总览" : ""}失败 ${s.failed} 次（${failRate(s)}）
+    ${combined() ? " · 代理失败 " + s.proxy.failed + " 次（" + failRate(s.proxy) + "）" : ""}</div>
   ${roundBar(s.group, true)}
   <div class="detail-stats">${headerCards(summary)}</div>
+  ${combined() ? sourceSummary(s) : ""}
   ${proxy() ? '<div class="bar"><h3>供应商拆分</h3></div>' + providerTable(s.providers, true) : ""}
-  <section id="requests">${requests(s)}</section>`;
+  <section id="requests">${requestView(s)}</section>`;
 }
 
 function draw() {
@@ -304,6 +345,7 @@ function clearDetail() {
   showAll = false;
   newest = true;
   page = 0;
+  detailSource = "total";
 }
 
 const query = $("query");
@@ -481,12 +523,18 @@ async function restartCodex() {
 
 function updateRequests() {
   const s = showAll ? Data.summarize(active.group) : active;
-  $("requests").innerHTML = requests(s);
+  $("requests").innerHTML = requestView(s);
 }
 
 $("results").addEventListener("click", event => {
   const button = event.target.closest("button");
   if (button?.dataset.copy) return copyId(button);
+  if (button?.dataset.detailSource) {
+    detailSource = button.dataset.detailSource;
+    page = 0;
+    onlyErrors = false;
+    return updateRequests();
+  }
   if (button?.dataset.metric) {
     pieMetric = button.dataset.metric;
     draw();
@@ -535,7 +583,7 @@ async function load(automatic = false) {
     $("updated").textContent = "正在读取…";
   }
   $("results").setAttribute("aria-busy", "true");
-  $("sourceInfo").textContent = proxy() ? "本地代理请求" : "会话导入记录";
+  $("sourceInfo").textContent = combined() ? "会话总览 · 日志优先" : proxy() ? "本地代理请求" : "会话导入记录";
   $("providerLabel").hidden = !proxy();
   $("kind").querySelector('[value="switch"]').disabled = !proxy();
   if (!proxy()) {
@@ -570,7 +618,7 @@ async function load(automatic = false) {
     $("updated").textContent = "更新于 " + stamp(data.updated);
     // Keep the existing DOM (including selections and focus) on idle ticks.
     if (unchanged) return;
-    groups = Data.sessions(data.rows);
+    groups = Data.sessions(data.rows, source === "all");
     if (namesChanged) {
       const previousName = $("provider").selectedOptions[0]?.textContent;
       const selected = $("provider").value ? data.providers.indexOf(previousName) : -1;

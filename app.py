@@ -32,7 +32,7 @@ FILES = {
     "/app.js": ("app.js", "text/javascript"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
 }
-API_PATHS = {"/api/proxy", "/api/codex_session", "/api/ping"}
+API_PATHS = {"/api/all", "/api/proxy", "/api/codex_session", "/api/ping"}
 
 # Upstream messages may include credentials, request IDs, endpoints or prompts.
 # Return only labels from this local allowlist, never the text of a log entry.
@@ -109,22 +109,23 @@ def cost_units(value):
 
 
 def snapshot(db, source="proxy"):
-    if source not in ("proxy", "codex_session"):
+    if source not in ("all", "proxy", "codex_session"):
         raise ValueError("Unknown source")
     with closing(open_readonly(db)) as conn:
         rows = conn.execute("""
-            SELECT r.session_id, r.provider_id, p.name AS provider_name,
+            SELECT r.session_id, r.provider_id, p.name AS provider_name, r.data_source,
                    r.created_at, r.model, r.status_code, r.error_message,
                    r.input_tokens, r.input_token_semantics, r.cache_read_tokens,
                    r.output_tokens, r.total_cost_usd, r.latency_ms
               FROM proxy_request_logs AS r
               LEFT JOIN providers AS p ON p.id=r.provider_id AND p.app_type=r.app_type
-             WHERE r.app_type='codex' AND r.data_source=?
+             WHERE r.app_type='codex' AND r.data_source IN ('proxy', 'codex_session')
+               AND (?='all' OR r.data_source=?)
                AND (r.data_source='codex_session' OR p.id IS NOT NULL)
              ORDER BY r.created_at, r.rowid
-        """, (source,)).fetchall()
+        """, (source, source)).fetchall()
 
-    labels = provider_names(rows) if source == "proxy" else {}
+    labels = provider_names(r for r in rows if r["data_source"] == "proxy")
     indices = {key: i for i, key in enumerate(labels)}
     result = []
     for r in rows:
@@ -134,7 +135,8 @@ def snapshot(db, source="proxy"):
                  and 0 <= r["cache_read_tokens"] <= r["input_tokens"])
         result.append({
             "id": r["session_id"] or "",
-            "p": indices.get(r["provider_id"]),
+            "source": r["data_source"],
+            "p": indices.get(r["provider_id"]) if r["data_source"] == "proxy" else None,
             "time": r["created_at"], "model": r["model"],
             "status": status, "reason": reason(status, r["error_message"]),
             "input": r["input_tokens"], "output": r["output_tokens"],

@@ -27,16 +27,29 @@ const Data = (() => {
 
   // The API orders by timestamp and SQLite rowid. Number before filtering so
   // a request keeps its position when drilling into a single provider or day.
-  function sessions(rows) {
+  function sessions(rows, combined = false) {
     const grouped = new Map();
     for (const row of rows) {
-      const key = normalize(row.id);
+      // Unidentified records cannot establish an overlap across sources.
+      const key = normalize(row.id) || (combined ? "missing:" + row.source : "");
       if (!grouped.has(key)) grouped.set(key, { key, id: row.id, rows: [] });
       const group = grouped.get(key);
       if (row.id.length > group.id.length) group.id = row.id;
       group.rows.push({ ...row, round: row.id ? group.rows.length + 1 : null });
     }
-    return Array.from(grouped.values());
+    return Array.from(grouped.values(), group => {
+      if (!combined) return group;
+      const numbered = source => group.rows.filter(row => row.source === source)
+        .map((row, i) => ({ ...row, round: row.id ? i + 1 : null }));
+      group.proxyRows = numbered("proxy");
+      group.importedRows = numbered("codex_session");
+      group.combined = true;
+      // Import entries may include proxied requests. Prefer one source for the
+      // entire session, never add sources or infer direct traffic by subtraction.
+      group.basis = group.importedRows.length ? "codex_session" : "proxy";
+      group.rows = group.importedRows.length ? group.importedRows : group.proxyRows;
+      return group;
+    });
   }
 
   function stats(rows) {
@@ -85,10 +98,15 @@ const Data = (() => {
     })).sort((a, b) => b.count - a.count);
   }
 
-  function summarize(group, rows = group.rows) {
+  function summarize(group, rows = group.rows, proxyRows = group.proxyRows, importedRows = group.importedRows, basis = group.basis) {
+    const visible = group.combined ? [...rows, ...proxyRows, ...importedRows] : rows;
+    const proxy = group.combined ? stats(proxyRows) : null;
     return {
-      ...stats(rows), group, rows, providers: providers(rows),
-      start: rows[0].time, end: rows[rows.length - 1].time,
+      ...stats(rows), group, rows, providers: providers(proxyRows || rows),
+      ...(group.combined ? { basis, proxyRows, importedRows,
+        proxy, imported: stats(importedRows), switches: proxy.switches } : {}),
+      start: visible.reduce((value, row) => Math.min(value, row.time), Infinity),
+      end: visible.reduce((value, row) => Math.max(value, row.time), -Infinity),
     };
   }
 
@@ -97,24 +115,29 @@ const Data = (() => {
     const list = [];
     const [from, to] = options.range;
     for (const group of groups) {
-      if (!group.key.includes(needle)) continue;
-      const rows = group.rows.filter(row => row.time >= from && row.time < to
-        && (options.provider == null || row.p === options.provider));
-      if (!rows.length) continue;
-      const item = summarize(group, rows);
+      if (!(group.id ? group.key : "").includes(needle)) continue;
+      const matches = row => row.time >= from && row.time < to
+        && (options.provider == null || row.p === options.provider);
+      const scopedProxy = group.proxyRows?.filter(matches);
+      const scopedImport = group.importedRows?.filter(matches);
+      const rows = group.combined && options.provider != null ? scopedProxy : group.rows.filter(matches);
+      if (!rows.length && !scopedProxy?.length && !scopedImport?.length) continue;
+      const item = summarize(group, rows, scopedProxy, scopedImport,
+        group.combined && options.provider != null ? "proxy_filtered" : group.basis);
       if (options.kind === "switch" && !item.switches) continue;
       if (options.kind === "peak" && !(item.peak >= LIMIT && group.id)) continue;
-      if (options.kind === "failed" && !item.failed) continue;
+      if (options.kind === "failed" && !item.failed && !item.proxy?.failed) continue;
       list.push(item);
     }
     const sort = options.sort || "end";
     list.sort((a, b) => (b[sort] ?? -1) - (a[sort] ?? -1) || b.end - a.end);
     const all = list.flatMap(item => item.rows);
+    const proxyRows = list.flatMap(item => item.proxyRows || item.rows);
     const identified = list.filter(item => item.group.id);
     return {
       list, count: identified.length, switches: identified.filter(item => item.switches).length,
       high: identified.filter(item => item.peak >= LIMIT).length,
-      totals: stats(all), providers: providers(all),
+      totals: stats(all), providers: providers(proxyRows), proxyTotals: stats(proxyRows),
     };
   }
 
