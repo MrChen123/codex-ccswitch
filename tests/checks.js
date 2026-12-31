@@ -26,6 +26,52 @@ async function run() {
   const click = selector => $(selector).click();
   check($("#source").value === "all" && !!$(".source-row"), "默认未显示同会话总览和子数据");
   check(text("#currentProvider strong") === "测试甲" && !!$('.source-row .current-provider'), "总览未标记当前供应商");
+  check(!!$('[data-route="proxy"] td:first-child .current-provider'), "代理子行首列未显示当前供应商");
+  click("#guide summary");
+  check($("#guide").open && text("#info").includes("两来源不相加"), "未显示当前数据来源说明");
+  doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  check(!$("#guide").open, "Esc 未关闭数据来源说明");
+  const statsKey = key => $('[role="tab"][aria-selected="true"]').dispatchEvent(
+    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  statsKey("ArrowRight");
+  check($("#statsWeek").tabIndex === 0 && doc.activeElement === $("#statsWeek"), "方向键未切换统计范围");
+  statsKey("End");
+  check($("#statsTotal").getAttribute("aria-selected") === "true", "End 未切至累计统计");
+  statsKey("Home");
+  check($("#statsToday").getAttribute("aria-selected") === "true", "Home 未切回当天");
+  const totalsBefore = text("#cards");
+  click("#toggleSources");
+  check($("#toggleSources").getAttribute("aria-expanded") === "false" &&
+    !$(".source-row").getClientRects().length && !!$(".session").getClientRects().length, "未单独收起子行");
+  click("#refresh");
+  await settle(() => $("#results").getAttribute("aria-busy") === "false");
+  check(!$(".source-row").getClientRects().length && text("#cards") === totalsBefore, "刷新改变折叠状态或统计");
+  click("#toggleSources");
+  check(!!$(".source-row").getClientRects().length && text("#cards") === totalsBefore, "展开后明细或汇总出错");
+  const measure = el => Math.ceil(el.getBoundingClientRect().height);
+  for (const width of [320, 390, 768, 1280, 1382]) {
+    frame.width = String(width);
+    await settle(() => frame.contentWindow.innerWidth === width);
+    check(doc.documentElement.scrollWidth <= width + 1, width + " 像素总览页面溢出");
+    if (width < 680) {
+      check(measure($(".filters")) < 120 && !measure($("#providerLabel")), "手机筛选未默认精简");
+      check(!!measure($(".session .row-summary")), "窄屏缺少进度和费用摘要");
+      click("#toggleFilters");
+      check(!!measure($("#providerLabel")) && !!measure($("#sortLabel")), "展开筛选项失败");
+      $("#kind").value = "switch";
+      $("#kind").dispatchEvent(new Event("input", { bubbles: true }));
+      click("#toggleFilters");
+      check(text("#toggleFilters").includes("1") && $("#kind").value === "switch", "折叠后未保留筛选条件");
+      click("#reset");
+      check(!$("#kind").value && !text("#toggleFilters").includes("1"), "重置未清除筛选标识");
+    } else if (width >= 1280) {
+      check($(".session-list").scrollWidth <= $(".session-list").clientWidth + 1, "桌面总览表格溢出");
+      check(measure($(".filters")) < 65, "桌面筛选栏换行");
+      check([...doc.querySelectorAll(".session")].every(row => measure(row) < 90), "重复标记导致会话行过高");
+    }
+    log(width + " px · 总览筛选栏 " + measure($(".filters")) + " px，最高会话行 " +
+      Math.max(...[...doc.querySelectorAll(".session")].map(measure)) + " px");
+  }
   $("#source").value = "proxy";
   $("#source").dispatchEvent(new Event("change", { bubbles: true }));
   await settle(() => $("#results").getAttribute("aria-busy") === "false");
@@ -207,6 +253,7 @@ async function run() {
     text(".provider-list .current-provider").includes("测试甲"), "供应商分析高亮错误");
   const shares = () => [...doc.querySelectorAll(".pie-key b")].map(el => el.textContent).join(",");
   check(slices().length === 3 && shares() === "87.9%,9.1%,3.0%", "请求数扇区或占比不符");
+  check(text(".donut-total strong") === "33 次", "环形图中心总数错误");
   check(text(".provider-pie h3").includes("33 次") && text(".pie-key").includes("测试甲"), "请求合计或图例错误");
   check([...slices()].every(g => g.querySelector("path").getTotalLength() > 196 &&
     g.querySelector("title").textContent.includes("%")), "饼图路径或悬停提示错误");
@@ -215,11 +262,15 @@ async function run() {
     await settle(() => frame.contentWindow.innerWidth === width);
     const bounds = $(".pie-plot").getBoundingClientRect();
     check(bounds.width > 150 && Math.abs(bounds.width - bounds.height) < 1, "饼图未保持圆形");
+    const center = $(".donut-total").getBoundingClientRect();
+    check(Math.abs(center.width / bounds.width - 0.62) < 0.02 &&
+      Math.abs(center.x + center.width / 2 - bounds.x - bounds.width / 2) < 1, "环形图中心偏移或比例失真");
     check($(".provider-pie").scrollWidth <= $(".provider-pie").clientWidth + 1, "饼图或图例溢出");
   }
   frame.width = "1382";
   click('[data-metric="failed"]');
   check(slices().length === 2 && shares() === "66.7%,33.3%,0.0%", "失败次数占比错误");
+  check(text(".donut-total strong") === "3 次", "切换指标后图表总数错误");
   const chartTime = text("#updated");
   await settle(() => text("#updated") !== chartTime);
   check(text(".provider-pie h3").includes("失败次数占比") && slices().length === 2, "自动刷新丢失饼图指标");

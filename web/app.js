@@ -29,7 +29,7 @@ function showCurrentProvider(current) {
   summary.hidden = !current;
   if (!current) return;
   const source = current.basis === "last_success" ? "最近成功 " + stamp(current.time) : "CC Switch 当前配置";
-  summary.innerHTML = `当前供应商 <strong>${esc(current.name)}</strong> <small>${source}</small>`;
+  summary.innerHTML = `<span>当前供应商 <strong>${esc(current.name)}</strong></span><small>${source}</small>`;
 }
 
 const failRate = stat => '<span class="' + (stat.failed ? "red" : "") + '">' + percent(stat.failure) + '</span>';
@@ -59,20 +59,22 @@ function toast(message) {
 }
 
 function headerCards(items) {
-  return items.map(([title, value, tip]) =>
-    `<div class="box stat" title="${esc(tip || title)}"><span>${title}</span><b>${value}</b></div>`
+  return items.map(([title, value, tip, symbol]) =>
+    `<div class="box stat" title="${esc(tip || title)}"><span>${symbol ? icon(symbol) : ""}${title}</span><b>${value}</b></div>`
   ).join("");
 }
 
 function cardItems(view) {
   const s = view.totals;
   return [
-    ["会话数", num(view.count)],
-    [combined() ? "总览条目（日志优先）" : proxy() ? "供应商请求总数" : "导入记录数", num(s.count), combined() ? combinedNote : "匹配范围内的记录数，含失败和重试"],
-    proxy() ? ["发生切换的会话", num(view.switches)] : ["输出 Token", num(s.output)],
-    ["达到阈值的会话", num(view.high), "单次输入达到 272,000 Token"],
-    ["估算总费用", amount(s), money(s.cost, true) + " USD"],
-    ["缓存命中率", percent(s.hit), num(s.validCache) + " / " + num(s.validInput) + " Token"],
+    ["会话数", num(view.count), "有会话 ID 的匹配会话", "session"],
+    [combined() ? "总览条目" : proxy() ? "代理请求数" : "导入记录数", num(s.count),
+      combined() ? combinedNote : "匹配范围内的记录数，含失败和重试", "layers"],
+    proxy() ? ["切换供应商的会话", num(view.switches), "至少切换一次供应商", "switch"]
+      : ["输出 Token", num(s.output), "导入日志的输出量", "layers"],
+    ["达到 272K 的会话", num(view.high), "单次输入达到 272,000 Token", "peak"],
+    ["估算总费用", amount(s), money(s.cost, true) + " USD", "wallet"],
+    ["缓存命中率", percent(s.hit), num(s.validCache) + " / " + num(s.validInput) + " Token", "cache"],
   ];
 }
 
@@ -86,14 +88,16 @@ function setStatsMode(mode = statsMode) {
   };
   const [title, scope] = labels[mode];
   $("statsHeading").textContent = title;
-  $("scopeLabel").textContent = "时间：" + scope;
+  $("scopeLabel").textContent = scope;
   $("cards").setAttribute("aria-label", title);
   $("cards").hidden = !statsReports;
   $("statsEmpty").hidden = !!statsReports;
   if (statsReports) $("cards").innerHTML = headerCards(cardItems(statsReports[mode]));
-  document.querySelectorAll("[data-stats-mode]").forEach(button =>
-    button.setAttribute("aria-selected", String(button.dataset.statsMode === mode))
-  );
+  document.querySelectorAll("[data-stats-mode]").forEach(button => {
+    const selected = button.dataset.statsMode === mode;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  });
 }
 
 function overview() {
@@ -104,13 +108,20 @@ function overview() {
   const total = Data.filter(groups, { ...common, range: Data.timeRange("all") });
   const missing = report.list.filter(item => !item.group.id).reduce((n, item) => n + item.count, 0);
   const notes = [];
-  if (combined()) notes.push(combinedNote, filters.provider == null ? "供应商分析仅计算代理记录。" : "已选择供应商，汇总仅计算该供应商的代理记录，进度仍显示完整会话。");
-  if (!proxy()) notes.push("会话导入记录无供应商信息，与代理请求分开统计。");
+  let guide = "会话导入记录无供应商信息，与代理请求分开统计。";
+  if (combined()) {
+    guide = combinedNote + (filters.provider == null ? "供应商分析仅计算代理记录。" :
+      "已选择供应商，汇总仅计算该供应商的代理记录，进度仍显示完整会话。");
+  } else if (proxy()) {
+    guide = "仅统计当前仍在 CC Switch 中配置的 Codex 供应商的代理请求，含失败和重试。";
+  }
+  $("info").textContent = guide;
+  $("guide").hidden = false;
   if (missing) notes.push(num(missing) + " 条缺少 ID 的记录计入汇总，未计为独立会话。");
   if (s.unknownUsage) notes.push(num(s.unknownUsage) + " 条输入口径不明，已从命中率和峰值中排除。");
   if (s.unknownCost) notes.push(num(s.unknownCost) + " 条记录缺少有效金额，已从费用中排除。");
-  $("info").textContent = notes.join(" ");
-  $("info").hidden = !notes.length;
+  $("warnings").textContent = notes.join(" ");
+  $("warnings").hidden = !notes.length;
   statsReports = { today, week, total };
   setStatsMode();
   $("count").textContent = "显示 " + report.count + " / " + groups.filter(g => g.id).length + " 个会话";
@@ -120,11 +131,13 @@ function overview() {
 
 function tabs() {
   $("providersTab").hidden = !proxy();
+  $("toggleSources").hidden = !combined() || providersView || !!active || !report.list.length;
+  updateFilterButton();
   $("sortLabel").hidden = providersView;
   $("sessionsTab").setAttribute("aria-pressed", String(!providersView));
   $("providersTab").setAttribute("aria-pressed", String(providersView));
-  $("hint").textContent = active ? "顶部汇总保留筛选范围" :
-    providersView ? "点击扇区或供应商名称筛选会话" : "点击行查看" + (proxy() ? "供应商拆分与逐轮请求" : "逐条记录");
+  $("hint").textContent = active ? "顶部统计沿用列表筛选" :
+    providersView ? "点击图表或供应商筛选会话" : "点击会话查看详情";
 }
 
 function idLabel(id) {
@@ -162,18 +175,22 @@ function roundBar(group, detail = false) {
 
 function sessionTable() {
   const heads = ["会话 ID", combined() ? "总览进度（估算）" : "会话轮次", "活动时段", combined() ? "#总览条目" : proxy() ? "#请求数" : "#记录数",
-    combined() ? "总数据口径" : proxy() ? "供应商轮次分布" : "模型", "#峰值上下文", "#缓存命中率", "#费用", "标记"];
+    combined() ? "来源 / 供应商" : proxy() ? "供应商轮次分布" : "模型", "#峰值上下文", "#缓存命中率", "#费用", "标记"];
   const body = report.list.map((s, i) => {
     const badges = [];
-    if (s.peak >= Data.LIMIT) badges.push('<span class="tag danger">≥272.0K 上下文</span>');
-    if (s.switches) badges.push(`<span class="tag warn">切换 ${num(s.switches)} 次</span>`);
-    if (s.failed) badges.push(`<span class="tag danger">${combined() ? "总览" : ""}失败 ${num(s.failed)} 次</span>`);
-    if (combined() && s.proxy.failed) badges.push(`<span class="tag danger">代理失败 ${num(s.proxy.failed)} 次</span>`);
-    const dist = combined() ? esc(basisLabel(s)) : proxy() ? s.providers.map(p => `<span class="tag">${providerLabel(p.p)} <b>×${num(p.count)}</b></span>`).join("")
-      : [...new Set(s.rows.map(r => esc(r.model)))].join(" / ");
+    if (s.peak >= Data.LIMIT) badges.push('<span class="tag danger" title="峰值上下文达到 272,000 Token">≥272K</span>');
+    if (s.switches) badges.push(`<span class="tag warn">切换 ${num(s.switches)}</span>`);
+    const separate = combined() && s.basis === "codex_session";
+    if (s.failed) badges.push(`<span class="tag danger">${separate ? "总览" : ""}失败 ${num(s.failed)}</span>`);
+    if (separate && s.proxy.failed) badges.push(`<span class="tag danger">代理失败 ${num(s.proxy.failed)}</span>`);
+    const providers = !proxy() ? "" : s.providers.map(p =>
+      `<span class="tag">${providerLabel(p.p)} <b>×${num(p.count)}</b></span>`).join("");
+    const dist = combined() ? esc(basisLabel(s)) : proxy() ? providers :
+      [...new Set(s.rows.map(r => esc(r.model)))].join(" / ");
     const start = stamp(s.start), end = stamp(s.end);
     return `<tr class="session" data-open="${i}">
-      <td><div class="row-id"><button class="open" aria-label="查看会话详情" title="查看会话详情">${icon("chevron")}</button>${idLabel(s.group.id)}</div></td>
+      <td><div class="row-id"><button class="open" aria-label="查看会话详情" title="查看会话详情">${icon("chevron")}</button>${idLabel(s.group.id)}</div>
+        <div class="row-summary" aria-hidden="true">${s.group.id ? num(Data.progressRounds(s.group)) + " / " + ROUND_LIMIT + " 轮 · " : ""}${amount(s)} · ${end.slice(5, 16)}</div></td>
       <td>${roundBar(s.group)}</td>
       <td class="time" title="${start} 至 ${end}">${start.slice(0,16)}<br><span>至 ${end.slice(0,10) === start.slice(0,10) ? end.slice(11,16) : end.slice(0,16)}</span></td>
       <td class="num"><b>${num(s.count)}</b></td><td class="dist"><div class="tags">${dist}</div></td>
@@ -182,13 +199,14 @@ function sessionTable() {
       <td class="num" title="${money(s.cost,true)}">${amount(s)}</td>
       <td class="flags"><div class="tags">${badges.join("") || '<span class="muted">—</span>'}</div></td>
     </tr>` + (combined() ? `<tr class="source-row" data-open="${i}" data-route="direct">
-      <td colspan="3"><span>↳ 直连（估算）</span></td><td class="num">${s.direct ? num(s.direct.count) : "—"}</td>
+      <td colspan="3"><button class="route">直连（估算）</button></td><td class="num">${s.direct ? num(s.direct.count) : "—"}</td>
       <td>${s.direct ? "未匹配代理的日志" : directUnavailable(s)}</td>
       <td class="num">${peak(s.direct?.peak)}</td><td class="num">${percent(s.direct?.hit)}</td>
       <td class="num">${s.direct ? amount(s.direct) : "—"}</td><td></td>
     </tr><tr class="source-row" data-open="${i}" data-route="proxy">
-      <td colspan="3"><span>↳ 代理</span></td><td class="num">${num(s.proxy.count)}</td>
-      <td><div class="tags">${s.providers.map(p => `<span class="tag">${providerLabel(p.p)} ×${num(p.count)}</span>`).join("") || "无可见代理记录"}</div></td>
+      <td colspan="3"><div class="tags"><button class="route">代理</button>${providers}</div></td>
+      <td class="num">${num(s.proxy.count)}</td>
+      <td>${s.providers.length ? num(s.providers.length) + " 家供应商" : "无可见代理记录"}</td>
       <td class="num">${peak(s.proxy.peak)}</td><td class="num">${percent(s.proxy.hit)}</td><td class="num">${amount(s.proxy)}</td><td></td>
     </tr>` : "");
   }).join("");
@@ -214,7 +232,7 @@ function providerTable(data, detail = false) {
 }
 
 const pieMetrics = { count: "请求数", failed: "失败次数", cost: "估算费用" };
-const pieColors = ["#3168d8", "#09988c", "#e49121", "#8054c9", "#db5269", "#2894c5", "#6c9840", "#aa6282"];
+const pieColors = ["#4761db", "#128d87", "#eea336", "#785ac5", "#d95674", "#258bb9", "#789631", "#ad638c"];
 let pieMetric = "count";
 
 function providerPie() {
@@ -253,9 +271,12 @@ function providerPie() {
   const empty = negative ? "含负费用，无法计算占比" : pieMetric === "failed" ? "当前范围没有失败请求" : "当前范围没有可分摊的费用";
   return `<section class="provider-pie" aria-label="供应商占比">
     <div class="between"><h3>供应商${metric}占比 <small>${combined() ? "代理" : ""}合计 ${format(totals)}</small></h3>
-      <div class="pie-metrics" role="group" aria-label="饼图指标">${switches}</div></div>
+      <div class="pie-metrics" role="group" aria-label="环形图指标">${switches}</div></div>
     <div class="pie-content">
-      ${drawable ? `<svg class="pie-plot" viewBox="0 0 200 200" role="img" aria-label="各供应商${metric}占比">${sectors.join("")}</svg>` :
+      ${drawable ? `<div class="donut">
+        <svg class="pie-plot" viewBox="0 0 200 200" role="img" aria-label="各供应商${metric}占比">${sectors.join("")}</svg>
+        <div class="donut-total"><span>${metric}</span><strong>${format(totals)}</strong></div>
+      </div>` :
         `<div class="pie-empty muted">${empty}</div>`}
       <div class="pie-legend">${legend}</div>
     </div>
@@ -454,6 +475,15 @@ idList.onclick = event => {
   if (option) chooseId(option);
 };
 
+function updateFilterButton() {
+  const button = $("toggleFilters");
+  const count = [$("provider").value, $("kind").value, !providersView && $("sort").value !== "end"]
+    .filter(Boolean).length;
+  const expanded = button.getAttribute("aria-expanded") === "true";
+  button.querySelector("span").textContent = (expanded ? "收起筛选" : "更多筛选") + (count ? " · " + count : "");
+  button.classList.toggle("filtered", count > 0);
+}
+
 function apply(keep = false) {
   $("custom").hidden = $("period").value !== "custom";
   if (!snapshot) return;
@@ -465,7 +495,7 @@ function apply(keep = false) {
     notice(error.message);
     $("cards").innerHTML = $("results").innerHTML = $("count").textContent = $("failCount").textContent = "";
     statsReports = null;
-    $("info").hidden = true;
+    $("guide").hidden = $("warnings").hidden = true;
     $("statsEmpty").textContent = "统计暂不可用";
     setStatsMode();
     $("panel").hidden = true;
@@ -639,7 +669,7 @@ async function load(automatic = false) {
     $("cards").innerHTML = $("results").innerHTML = $("count").textContent = "";
     statsMode = "today";
     statsReports = null;
-    $("info").hidden = true;
+    $("guide").hidden = $("warnings").hidden = true;
     $("statsEmpty").textContent = "正在读取统计…";
     setStatsMode();
     $("panel").hidden = true;
@@ -689,6 +719,29 @@ async function load(automatic = false) {
 for (const id of ["period", "provider", "kind", "sort", "from", "to"]) {
   $(id).addEventListener("input", () => apply());
 }
+$("toggleFilters").onclick = event => {
+  const button = event.currentTarget;
+  button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+  updateFilterButton();
+};
+$("toggleSources").onclick = event => {
+  const collapsed = $("results").classList.toggle("collapsed");
+  event.currentTarget.setAttribute("aria-expanded", String(!collapsed));
+  event.currentTarget.querySelector("span").textContent = collapsed ? "展开子行" : "收起子行";
+};
+$("statsTabs").onkeydown = event => {
+  const buttons = [...event.currentTarget.querySelectorAll("button")];
+  const i = buttons.indexOf(event.target);
+  const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: buttons.length - 1 }[event.key];
+  if (!Number.isInteger(next)) return;
+  event.preventDefault();
+  const button = buttons[(next + buttons.length) % buttons.length];
+  button.focus();
+  button.click();
+};
+document.addEventListener("click", event => {
+  if (!$("guide").contains(event.target)) $("guide").open = false;
+});
 $("reset").onclick = () => reset();
 $("source").onchange = () => load();
 $("refresh").onclick = () => load();
@@ -708,6 +761,11 @@ $("providersTab").onclick = () => setView(true);
 $("explain").onclick = () => $("help").showModal();
 $("close").onclick = () => $("help").close();
 document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && $("guide").open) {
+    $("guide").open = false;
+    $("guide").querySelector("summary").focus();
+    return;
+  }
   if (event.key === "Escape" && !$("help").open && active && event.target.tagName !== "INPUT") back();
 });
 setInterval(() => fetch("/api/ping", { headers: { "X-Viewer": "local" } }).catch(() => {}), 60000);
