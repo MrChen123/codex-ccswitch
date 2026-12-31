@@ -43,6 +43,65 @@ class ViewerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.snapshot(self.db, "other")
 
+    def test_current_provider_uses_codex_config_even_without_new_requests(self):
+        before = app.snapshot(self.db, "all")
+        self.assertEqual(before["currentProvider"], {"name": "测试甲", "p": 3, "basis": "configured"})
+        self.assertIsNone(app.snapshot(self.db, "codex_session")["currentProvider"])
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE providers SET is_current=(id='b') WHERE app_type='codex'")
+            db.commit()
+            after = app.snapshot(self.db, "all")
+            self.assertEqual(after["rows"], before["rows"])
+            self.assertEqual(after["currentProvider"]["p"], 1)
+            self.assertEqual(after["currentProvider"]["name"], after["providers"][1])
+            db.execute("INSERT INTO providers VALUES ('private-id','codex','新供应商',1)")
+            db.commit()
+            self.assertIsNone(app.snapshot(self.db)["currentProvider"])
+            db.execute("UPDATE providers SET is_current=0 WHERE id='b'")
+            db.commit()
+            current = app.snapshot(self.db)["currentProvider"]
+            self.assertEqual(current, {"name": "新供应商", "p": None, "basis": "configured"})
+            db.execute("ALTER TABLE providers RENAME COLUMN is_current TO legacy")
+            db.commit()
+            self.assertIsNone(app.snapshot(self.db)["currentProvider"])
+
+    def test_auto_failover_uses_latest_visible_success_only(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                CREATE TABLE proxy_config (app_type TEXT, auto_failover_enabled INTEGER, enabled INTEGER);
+                INSERT INTO proxy_config VALUES ('codex',1,1);
+                UPDATE providers SET is_current=(id='b') WHERE app_type='codex';
+                UPDATE proxy_request_logs SET created_at=2100000000 WHERE provider_id IN ('deleted','c');
+            """)
+            data = app.snapshot(self.db, "all")
+            self.assertEqual(data["currentProvider"]["basis"], "last_success")
+            self.assertEqual(data["providers"][data["currentProvider"]["p"]], "测试甲")
+            db.execute("UPDATE proxy_config SET enabled=0")
+            db.commit()
+            self.assertEqual(app.snapshot(self.db)["currentProvider"]["p"], 1)
+            db.execute("UPDATE proxy_config SET enabled=1")
+            db.execute("UPDATE proxy_request_logs SET status_code=500")
+            db.commit()
+            self.assertEqual(app.snapshot(self.db)["currentProvider"]["basis"], "configured")
+
+    def test_auto_failover_breaks_ties_by_rowid_and_respects_proxy_switch(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                CREATE TABLE proxy_config (app_type TEXT, auto_failover_enabled INTEGER, proxy_enabled INTEGER);
+                INSERT INTO proxy_config VALUES ('codex',1,1);
+                UPDATE proxy_request_logs SET created_at=2100000000, status_code=204
+                  WHERE provider_id IN ('b','c');
+            """)
+            data = app.snapshot(self.db)
+            current = data["currentProvider"]
+            self.assertEqual(current["time"], 2100000000)
+            self.assertEqual(current["p"], data["rows"][-1]["p"])
+            self.assertNotEqual(current["p"], data["rows"][-2]["p"])
+            self.assertEqual(current["name"], data["providers"][current["p"]])
+            db.execute("UPDATE proxy_config SET proxy_enabled=0")
+            db.commit()
+            self.assertEqual(app.snapshot(self.db)["currentProvider"]["name"], "测试甲")
+
     def test_proxy_excludes_removed_providers_on_each_refresh(self):
         data = app.snapshot(self.db)
         self.assertNotIn("removed-only", {r["id"] for r in data["rows"]})

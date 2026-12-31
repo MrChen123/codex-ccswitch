@@ -108,10 +108,36 @@ def cost_units(value):
     return None
 
 
+def current_provider(conn, rows, labels, indices):
+    settings = {r["name"] for r in conn.execute("PRAGMA table_info(proxy_config)")}
+    auto = False
+    if {"app_type", "auto_failover_enabled"} <= settings:
+        flags = [key for key in ("auto_failover_enabled", "enabled", "proxy_enabled") if key in settings]
+        mode = conn.execute(f"SELECT {', '.join(flags)} FROM proxy_config WHERE app_type='codex'").fetchone()
+        auto = bool(mode and all(value == 1 for value in mode))
+    if auto:
+        for row in reversed(rows):
+            if row["data_source"] == "proxy" and 200 <= (row["status_code"] or 0) < 300:
+                key = row["provider_id"]
+                return {"p": indices[key], "name": labels[key], "basis": "last_success", "time": row["created_at"]}
+
+    if not any(r["name"] == "is_current" for r in conn.execute("PRAGMA table_info(providers)")):
+        return None
+    selected = conn.execute("""
+        SELECT id, name FROM providers WHERE app_type='codex' AND is_current=1 LIMIT 2
+    """).fetchall()
+    if len(selected) != 1:
+        return None
+    key, name = selected[0]
+    return {"p": indices.get(key), "name": labels.get(key, (name or "").strip() or "未命名"),
+            "basis": "configured"}
+
+
 def snapshot(db, source="proxy"):
     if source not in ("all", "proxy", "codex_session"):
         raise ValueError("Unknown source")
     with closing(open_readonly(db)) as conn:
+        conn.execute("BEGIN")
         rows = conn.execute("""
             SELECT r.session_id, r.provider_id, p.name AS provider_name, r.data_source,
                    r.created_at, r.model, r.status_code, r.error_message,
@@ -125,8 +151,9 @@ def snapshot(db, source="proxy"):
              ORDER BY r.created_at, r.rowid
         """, (source, source)).fetchall()
 
-    labels = provider_names(r for r in rows if r["data_source"] == "proxy")
-    indices = {key: i for i, key in enumerate(labels)}
+        labels = provider_names(r for r in rows if r["data_source"] == "proxy")
+        indices = {key: i for i, key in enumerate(labels)}
+        current = None if source == "codex_session" else current_provider(conn, rows, labels, indices)
     result = []
     for r in rows:
         status = r["status_code"]
@@ -144,7 +171,7 @@ def snapshot(db, source="proxy"):
             "cost": cost_units(r["total_cost_usd"]), "latency": r["latency_ms"],
         })
     return {"source": source, "providers": list(labels.values()), "rows": result,
-            "updated": int(time.time())}
+            "currentProvider": current, "updated": int(time.time())}
 
 
 def run_powershell(script, timeout=5):

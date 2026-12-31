@@ -25,6 +25,7 @@ async function run() {
   const text = selector => $(selector).textContent;
   const click = selector => $(selector).click();
   check($("#source").value === "all" && !!$(".source-row"), "默认未显示同会话总览和子数据");
+  check(text("#currentProvider strong") === "测试甲" && !!$('.source-row .current-provider'), "总览未标记当前供应商");
   $("#source").value = "proxy";
   $("#source").dispatchEvent(new Event("change", { bubbles: true }));
   await settle(() => $("#results").getAttribute("aria-busy") === "false");
@@ -41,6 +42,7 @@ async function run() {
     check(text("#failCount").includes("3 次失败"), "失败计数包含已删除供应商的请求");
   }
   checkProxyScope();
+  check(text(".session .current-provider").includes("测试甲") && text("#provider").includes("测试甲（当前）"), "代理列表或筛选缺少当前标记");
   check(!$("#cards").hidden && $("#statsToday").getAttribute("aria-selected") === "true" &&
     text("#statsHeading") === "当日统计", "进入页面未默认显示当日统计");
   check(text("#cards .stat:nth-child(1) b") === "2" && text("#cards .stat:nth-child(2) b") === "33",
@@ -201,6 +203,8 @@ async function run() {
   click("#reset");
   click("#providersTab");
   const slices = () => doc.querySelectorAll(".pie-plot g");
+  check(doc.querySelectorAll(".pie-key .current-badge").length === 1 &&
+    text(".provider-list .current-provider").includes("测试甲"), "供应商分析高亮错误");
   const shares = () => [...doc.querySelectorAll(".pie-key b")].map(el => el.textContent).join(",");
   check(slices().length === 3 && shares() === "87.9%,9.1%,3.0%", "请求数扇区或占比不符");
   check(text(".provider-pie h3").includes("33 次") && text(".pie-key").includes("测试甲"), "请求合计或图例错误");
@@ -251,6 +255,7 @@ async function run() {
   change("#source", "codex_session");
   await settle(() => $("#results").getAttribute("aria-busy") === "false");
   check($("#providersTab").hidden && $("#providerLabel").hidden, "导入来源供应商未隐藏");
+  check($("#currentProvider").hidden && !$(".current-provider"), "导入来源残留高亮");
   check(!$(".provider-pie"), "导入来源不应显示饼图");
   check(text("#count").includes("1 / 1"), "导入来源数量错误");
   checkProgress(".session .round-bar", 1);
@@ -297,6 +302,20 @@ async function run() {
   const win = frame.contentWindow;
   const originalConfirm = win.confirm;
   const originalFetch = win.fetch;
+  try {
+    win.fetch = async (url, options) => {
+      const response = await originalFetch.call(win, url, options);
+      if (url !== "/api/proxy") return response;
+      const data = await response.json();
+      data.currentProvider = { p: 1, name: data.providers[1], basis: "configured" };
+      return new Response(JSON.stringify(data));
+    };
+    await settle(() => text("#currentProvider strong").startsWith("测试乙"));
+    check(text(".provider-list .current-provider").startsWith("测试乙") && $("#query").value === id &&
+      doc.querySelectorAll(".round-list tbody tr").length === 6, "只切换供应商时未更新高亮或丢失详情分页");
+  } finally {
+    win.fetch = originalFetch;
+  }
   try {
     let requests = 0;
     win.fetch = (url, options) => {

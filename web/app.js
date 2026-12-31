@@ -19,6 +19,19 @@ const stamp = seconds => {
     " " + two(date.getHours()) + ":" + two(date.getMinutes()) + ":" + two(date.getSeconds());
 };
 const providerName = p => esc(snapshot.providers[p] || "未识别");
+const isCurrent = p => Number.isInteger(p) && p === snapshot.currentProvider?.p;
+const providerLabel = p => isCurrent(p)
+  ? `<span class="current-provider">${providerName(p)} <span class="current-badge">当前</span></span>`
+  : providerName(p);
+
+function showCurrentProvider(current) {
+  const summary = $("currentProvider");
+  summary.hidden = !current;
+  if (!current) return;
+  const source = current.basis === "last_success" ? "最近成功 " + stamp(current.time) : "CC Switch 当前配置";
+  summary.innerHTML = `当前供应商 <strong>${esc(current.name)}</strong> <small>${source}</small>`;
+}
+
 const failRate = stat => '<span class="' + (stat.failed ? "red" : "") + '">' + percent(stat.failure) + '</span>';
 const PAGE_SIZE = 25;
 const ROUND_LIMIT = 100;
@@ -156,7 +169,7 @@ function sessionTable() {
     if (s.switches) badges.push(`<span class="tag warn">切换 ${num(s.switches)} 次</span>`);
     if (s.failed) badges.push(`<span class="tag danger">${combined() ? "总览" : ""}失败 ${num(s.failed)} 次</span>`);
     if (combined() && s.proxy.failed) badges.push(`<span class="tag danger">代理失败 ${num(s.proxy.failed)} 次</span>`);
-    const dist = combined() ? esc(basisLabel(s)) : proxy() ? s.providers.map(p => `<span class="tag">${providerName(p.p)} <b>×${num(p.count)}</b></span>`).join("")
+    const dist = combined() ? esc(basisLabel(s)) : proxy() ? s.providers.map(p => `<span class="tag">${providerLabel(p.p)} <b>×${num(p.count)}</b></span>`).join("")
       : [...new Set(s.rows.map(r => esc(r.model)))].join(" / ");
     const start = stamp(s.start), end = stamp(s.end);
     return `<tr class="session" data-open="${i}">
@@ -175,7 +188,7 @@ function sessionTable() {
       <td class="num">${s.direct ? amount(s.direct) : "—"}</td><td></td>
     </tr><tr class="source-row" data-open="${i}" data-route="proxy">
       <td colspan="3"><span>↳ 代理</span></td><td class="num">${num(s.proxy.count)}</td>
-      <td><div class="tags">${s.providers.map(p => `<span class="tag">${providerName(p.p)} ×${num(p.count)}</span>`).join("") || "无可见代理记录"}</div></td>
+      <td><div class="tags">${s.providers.map(p => `<span class="tag">${providerLabel(p.p)} ×${num(p.count)}</span>`).join("") || "无可见代理记录"}</div></td>
       <td class="num">${peak(s.proxy.peak)}</td><td class="num">${percent(s.proxy.hit)}</td><td class="num">${amount(s.proxy)}</td><td></td>
     </tr>` : "");
   }).join("");
@@ -188,8 +201,8 @@ function providerTable(data, detail = false) {
   const list = [...data];
   if (!detail && byRate) list.sort((a, b) => b.failure - a.failure || b.count - a.count);
   const body = list.map(p => {
-    const name = detail ? providerName(p.p) :
-      `<button class="link" data-provider="${p.p}">${providerName(p.p)}</button>`;
+    const name = detail ? providerLabel(p.p) :
+      `<button class="link" data-provider="${p.p}">${providerLabel(p.p)}</button>`;
     return `<tr><td>${name}</td>${detail ? "" : '<td class="num">' + num(p.sessions) + '</td>'}
       <td class="num">${num(p.count)}</td><td class="num">${num(p.count - p.failed)}</td>
       <td class="num">${num(p.failed)}</td><td class="num">${failRate(p)}</td>
@@ -223,7 +236,7 @@ function providerPie() {
     const ratio = drawable ? value / total : 0;
     const share = !drawable ? "—" : ratio > 0 && ratio < 0.0005 ? "&lt;0.1%" : percent(ratio);
     const color = pieColors[p.p % pieColors.length];
-    const label = providerName(p.p) + " · " + format(p) + " · " + share;
+    const label = providerName(p.p) + (isCurrent(p.p) ? "（当前）" : "") + " · " + format(p) + " · " + share;
     if (ratio > 0) {
       const shape = value === total ? '<circle cx="100" cy="100" r="98"/>' :
         `<path d="M100 100 L${point(offset / total)} A98 98 0 ${ratio > 0.5 ? 1 : 0} 1 ${point((offset + value) / total)} Z"/>`;
@@ -232,7 +245,7 @@ function providerPie() {
     }
     return `<button class="pie-key" data-provider="${p.p}" title="${label}">
       <svg aria-hidden="true" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="${color}"/></svg>
-      <span>${providerName(p.p)}</span><span>${format(p)}</span><b>${share}</b></button>`;
+      <span>${providerLabel(p.p)}</span><span>${format(p)}</span><b>${share}</b></button>`;
   }).join("");
   const switches = Object.entries(pieMetrics).map(([key, name]) =>
     `<button data-metric="${key}" aria-pressed="${key === pieMetric}">${name}</button>`
@@ -265,7 +278,7 @@ function requests(s, isProxy = proxy()) {
     "#输入", "#缓存读取", "#命中率", "#输出", "#费用", "#耗时", "失败原因", ...(hasAliases ? ["原始会话 ID"] : [])];
   const body = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(r =>
     `<tr><td class="num">${r.round ?? "—"}</td><td>${stamp(r.time)}</td>
-      ${isProxy ? "<td>" + providerName(r.p) + "</td>" : ""}<td>${esc(r.model)}</td>
+      ${isProxy ? "<td>" + providerLabel(r.p) + "</td>" : ""}<td>${esc(r.model)}</td>
       <td class="${r.reason ? "red" : "green"}">${r.status || "无状态码"}</td>
       <td class="num">${num(r.input)}</td><td class="num">${num(r.cache)}</td>
       <td class="num">${percent(r.valid && r.input ? r.cache / r.input : null)}</td>
@@ -594,7 +607,8 @@ async function readSnapshot(source) {
       ...proxyData.rows.map(row => ({ ...row, source: "proxy" })),
       ...imports.rows.map(row => ({ ...row, source: "codex_session", p: null })),
     ].sort((a, b) => a.time - b.time);
-    return { source, rows, providers: proxyData.providers, updated: Math.min(proxyData.updated, imports.updated) };
+    return { source, rows, providers: proxyData.providers, currentProvider: proxyData.currentProvider,
+      updated: Math.min(proxyData.updated, imports.updated) };
   }
   if (!response.ok) throw new Error(response.status === 503 ? await response.text() : "本地查询服务不可用。");
   return response.json();
@@ -620,6 +634,7 @@ async function load(automatic = false) {
     closeIds();
     clearDetail();
     snapshot = null;
+    showCurrentProvider(null);
     $("provider").value = "";
     $("cards").innerHTML = $("results").innerHTML = $("count").textContent = "";
     statsMode = "today";
@@ -634,20 +649,24 @@ async function load(automatic = false) {
     if (current !== seq || (automatic && !$("autoRefresh").checked)) return;
     const previous = snapshot;
     const namesChanged = !previous || JSON.stringify(data.providers) !== JSON.stringify(previous.providers);
+    const currentChanged = data.currentProvider?.p !== previous?.currentProvider?.p;
     const period = $("period").value;
     const sameDay = previous && stamp(previous.updated).slice(0, 10) === stamp(data.updated).slice(0, 10);
-    const unchanged = automatic && sameDay && period !== "24h" && !namesChanged &&
+    const unchanged = automatic && sameDay && period !== "24h" && !namesChanged && !currentChanged &&
       $("error").hidden && JSON.stringify(data.rows) === JSON.stringify(previous.rows);
     snapshot = data;
+    if (JSON.stringify(data.currentProvider) !== JSON.stringify(previous?.currentProvider)) {
+      showCurrentProvider(data.currentProvider);
+    }
     $("updated").textContent = "更新于 " + stamp(data.updated);
     // Keep the existing DOM (including selections and focus) on idle ticks.
     if (unchanged) return;
     groups = Data.sessions(data.rows, source === "all");
-    if (namesChanged) {
-      const previousName = $("provider").selectedOptions[0]?.textContent;
-      const selected = $("provider").value ? data.providers.indexOf(previousName) : -1;
+    if (namesChanged || currentChanged) {
+      const previousName = previous?.providers[$("provider").value];
+      const selected = data.providers.indexOf(previousName);
       $("provider").replaceChildren(new Option("全部供应商", ""));
-      data.providers.forEach((name, i) => $("provider").add(new Option(name, String(i))));
+      data.providers.forEach((name, i) => $("provider").add(new Option(name + (isCurrent(i) ? "（当前）" : ""), String(i))));
       $("provider").value = selected === -1 ? "" : String(selected);
     }
     const offsets = [...$("results").querySelectorAll(".scroll")].map(el => [el.scrollLeft, el.scrollTop]);

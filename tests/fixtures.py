@@ -14,6 +14,8 @@ def populate(path):
             CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, PRIMARY KEY(id,app_type));
             INSERT INTO providers VALUES ('a','codex','测试甲'),('b','codex','测试乙'),
                 ('a','other','其他应用'),('c','codex','测试乙'),('unnamed','codex','  ');
+            ALTER TABLE providers ADD COLUMN is_current INTEGER DEFAULT 0;
+            UPDATE providers SET is_current=1 WHERE id='a';
             CREATE TABLE proxy_request_logs (
                 app_type TEXT, data_source TEXT, session_id TEXT, provider_id TEXT,
                 created_at INTEGER, model TEXT, status_code INTEGER, error_message TEXT,

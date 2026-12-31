@@ -55,6 +55,15 @@ h1::before {
 }
 .meta { margin-top: 5px; }
 .meta strong { color: #344966; font-weight: 600; }
+.heading > div { min-width: 0; }
+.current-summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 7px; width: fit-content;
+  max-width: 100%; margin-top: 7px; padding: 3px 9px; font-size: 12px; color: #09624d;
+  background: #e6f8f1; border: 1px solid #a9decc; border-radius: 7px;
+}
+.current-summary::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #0a8766; }
+.current-summary strong { font-size: 13px; overflow-wrap: anywhere; }
+.current-summary small { color: #34685c; }
 .actions { gap: 8px; flex-wrap: wrap; }
 .actions select { max-width: 154px; }
 .auto-refresh { font-size: 13px; padding: 5px 4px; cursor: pointer; color: var(--muted); }
@@ -231,8 +240,20 @@ tbody tr:last-child td { border-bottom: 0; }
 .pie-key:hover:not(:disabled) { background: #edf4ff; }
 .pie-key:focus-visible { outline-offset: -2px; }
 .pie-key svg { width: 12px; height: 12px; stroke: none; }
-.pie-key span:first-of-type { text-align: left; color: var(--ink); white-space: normal; overflow-wrap: anywhere; }
+.pie-key > span:first-of-type { text-align: left; color: var(--ink); white-space: normal; overflow-wrap: anywhere; }
 .pie-key b { color: var(--ink); font-weight: 600; }
+.current-provider { color: #075f49; font-weight: 650; }
+.current-badge {
+  display: inline-block; vertical-align: 1px; border-radius: 4px; padding: 1px 5px;
+  font-size: 11px; line-height: 1.4; color: white; background: #08765a; white-space: nowrap;
+}
+.tag:has(.current-provider), .pie-key:has(.current-provider), .provider-list tr:has(.current-provider) td {
+  background: #e6f8f1; color: #075f49;
+}
+.pie-key:has(.current-provider), .provider-list tr:has(.current-provider) td:first-child {
+  box-shadow: inset 3px 0 #0a8766;
+}
+.provider-list tr:has(.current-provider):hover td { background: #d7f3e8; }
 @media (max-width: 660px) {
   .provider-pie { padding: 12px; }
   .pie-content { grid-template-columns: minmax(0, 1fr); gap: 10px; }
