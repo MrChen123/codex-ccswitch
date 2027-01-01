@@ -99,6 +99,26 @@ class HandoffTests(unittest.TestCase):
             self.assertIn("供应商", msg)
             self.assertNotIn("上下文", msg)
 
+    def test_automatic_continuation_in_original_directory(self):
+        def prompt():
+            return self.run_tool(hook_event_name="UserPromptSubmit")["hookSpecificOutput"]["additionalContext"]
+
+        self.rounds(60)
+        self.assertNotIn("create_thread", prompt())
+        self.rounds(62)
+        before = prompt()
+        self.assertLess(before.index("list_projects"), before.index("monitor.py claim"))
+        self.assertLess(before.index("monitor.py claim"), before.index("create_thread"))
+        doc = self.write_task(self.sid)["file"]
+        ticket = monitor.claim(self.sid, doc, self.root)
+        for msg in (before, prompt()):
+            self.assertIn("原工作目录", msg)
+            self.assertIn("无需再次授权或确认", msg)
+            self.assertIn("自动调用一次 create_thread", msg)
+            self.assertNotIn("仅获授权", msg)
+        self.assertEqual(monitor.accept(str(uuid.uuid4()), ticket, doc, self.root), "ACCEPTED")
+        self.assertNotIn("create_thread", prompt())
+
     def test_new_request_after_completion(self):
         self.rounds(67)
         with self.log.open("a", encoding="utf8") as log:

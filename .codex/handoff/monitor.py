@@ -341,16 +341,17 @@ def allowed(event,n,claimed,acked):
 
 def instructions(n,claimed,acked):
     if acked: return '已收到 ACK，旧会话停止执行，只报告交接结果。'
+    create='自动调用一次 create_thread，在原工作目录接续本任务，无需再次授权或确认。'
     if claimed:
-        return ('已申请交接，冻结写入。仅在刚取得交接码且尚未尝试创建时调用一次 create_thread。'
+        return (f'已申请交接，冻结写入。仅在刚取得交接码且尚未尝试创建时，{create}'
                 '已尝试或结果不明不得重建。单独运行 monitor.py check --wait 核对 ACK 后结束。')
     urgency='紧急，禁止重试被拒工具。' if n>=URGENT else ''
     return (f'{urgency}会话累计 {n} 轮，已达交接阈值 {HANDOFF} 轮（上限 {ROUND_LIMIT} 轮）。上一任务结项不重置轮数。'
             '新开发请求和未完成任务立即按 AGENTS.md 第 7.3 节交接，禁止先实现或重试业务工具。'
             '单独运行 monitor.py task，读取本任务已有记录，用 apply_patch 仅更新返回的 DRAFT.md，'
             '写明新请求、五节及第二行状态「待接手」，单独运行 monitor.py save 并复读返回的 HANDOFF.md。'
-            'list_projects 匹配目录，单独运行 monitor.py claim "交接文件绝对路径"。'
-            '仅获授权且取得新码后调用一次 create_thread，再单独运行 monitor.py check --wait。'
+            '用 list_projects 精确匹配原工作目录，单独运行 monitor.py claim "交接文件绝对路径"。'
+            f'仅在取得新码后，{create}再单独运行 monitor.py check --wait。'
             '无法交接按第 7.5 节报告并停止。仅完成收尾、简单问答、只读检查本规则及模拟测试不新建。')
 
 def hook(event):
