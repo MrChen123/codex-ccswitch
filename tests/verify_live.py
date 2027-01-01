@@ -18,10 +18,22 @@ process.stdout.write(JSON.stringify(results));
 """
 
 
+def checked_snapshot(db, source):
+    # The viewer opens its own connection. Pin the SQL reader to the same database version.
+    for _ in range(3):
+        version = db.execute("PRAGMA data_version").fetchone()[0]
+        snapshot = app.snapshot(app.DEFAULT_DB, source)
+        db.execute("BEGIN")
+        db.execute("SELECT 1 FROM proxy_request_logs LIMIT 1").fetchone()
+        if db.execute("PRAGMA data_version").fetchone()[0] == version:
+            return snapshot
+        db.rollback()
+    sys.exit(f"{source}: database changed during snapshot acquisition")
+
+
 def verify(source):
     with closing(app.open_readonly(app.DEFAULT_DB)) as db:
-        db.execute("BEGIN")
-        snapshot = app.snapshot(app.DEFAULT_DB, source)
+        snapshot = checked_snapshot(db, source)
         base = " FROM proxy_request_logs WHERE app_type='codex' AND data_source=?"
         # Determine the first occurrence in exactly the same time order, including ties.
         keys = []
@@ -79,8 +91,8 @@ def verify(source):
 
 def verify_combined():
     """An independent SQL source choice, without matching by time or token size."""
-    snapshot = app.snapshot(app.DEFAULT_DB, "all")
     with closing(app.open_readonly(app.DEFAULT_DB)) as db:
+        snapshot = checked_snapshot(db, "all")
         normalized = "lower(trim(coalesce(r.session_id,'')))"
         visible = f"""
           WITH visible AS (

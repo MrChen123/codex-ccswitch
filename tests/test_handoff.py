@@ -24,7 +24,7 @@ class HandoffTests(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
-        self.root = Path(d.name)
+        self.root = Path(d.name).resolve()
         context = patch.multiple(monitor, ROOT=self.root, STATE=self.root / "claims",
                                  DB=self.root / "proxy.db")
         context.start()
@@ -55,21 +55,52 @@ class HandoffTests(unittest.TestCase):
         self.assertFalse(hooks["PreToolUse"][0]["hooks"][0].get("async"))
 
     def test_stages_and_subagents(self):
-        for n, expected in [(69, "continue"), (70, "save"), (75, "prepare"), (78, "handoff")]:
-            self.assertEqual(monitor.stage(n, None, 0, 0), expected)
-            self.assertEqual(monitor.stage(0, n, 0, 0), expected)
-        self.assertEqual(monitor.stage(1, 2, 72000, 100000), "handoff")
-        self.assertEqual(monitor.stage(1, 2, 180000, 258400), "handoff")
-        self.assertEqual(monitor.stage(1, 2, 0, 0, True), "handoff")
-        self.rounds(77)
+        self.assertEqual(monitor.ROUND_LIMIT, 80)
+        for n, expected in [(55, "continue"), (56, "save"), (59, "save"), (60, "prepare"),
+                            (61, "prepare"), (62, "handoff"), (80, "handoff"), (81, "handoff")]:
+            self.assertEqual(monitor.stage(n, None), expected)
+            self.assertEqual(monitor.stage(0, n), expected)
+            self.assertEqual(monitor.stage(n, n), expected)
+        self.assertEqual(monitor.stage(1, 2, switched=True), "handoff")
+        self.rounds(61)
         self.assertFalse(self.run_tool())
-        self.rounds(78)
+        self.rounds(62)
         self.denied(self.run_tool())
         self.assertFalse(self.run_tool(agent_id="abc"))
         self.assertFalse(self.run_tool(agent_type="worker"))
 
+    def test_token_events_only_count_rounds(self):
+        for used, window in [(72000, 100000), (180000, 258400), (999999, 1)]:
+            info = dict(last_token_usage=dict(total_tokens=used), model_context_window=window)
+            row = json.dumps(dict(type="event_msg", payload=dict(type="token_count", info=info)))
+            self.log.write_text(row + "\n", encoding="utf8")
+            report = monitor.inspect(self.sid, self.log)
+            self.assertEqual(report["stage"], "continue")
+            self.assertEqual(report["rounds_estimate"], 1)
+            self.assertNotIn("last_tokens", report)
+            self.assertNotIn("window", report)
+            for name in ("UserPromptSubmit", "PostToolUse", "PreToolUse"):
+                self.assertFalse(self.run_tool(hook_event_name=name))
+
+        self.log.write_text((row + "\n") * 56, encoding="utf8")
+        for name in ("UserPromptSubmit", "PostToolUse"):
+            msg = self.run_tool(hook_event_name=name)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn('"stage": "save"', msg)
+            self.assertNotIn("last_tokens", msg)
+            self.assertNotIn("window", msg)
+        with self.log.open("a", encoding="utf8") as log:
+            log.write(json.dumps(dict(type="token_usage_record", payload=dict(thread_id=self.sid))))
+        self.assertEqual(monitor.inspect(self.sid, self.log)["rounds_estimate"], 1)
+
+    def test_provider_switch_still_requires_confirmation(self):
+        with patch.object(monitor, "proxy", return_value=(2, True)):
+            self.assertFalse(self.run_tool())
+            msg = self.run_tool(hook_event_name="PostToolUse")["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("供应商", msg)
+            self.assertNotIn("上下文", msg)
+
     def test_new_request_after_completion(self):
-        self.rounds(83)
+        self.rounds(67)
         with self.log.open("a", encoding="utf8") as log:
             for event in ("task_complete", "task_started"):
                 log.write("\n" + json.dumps(dict(type="event_msg", payload=dict(type=event))))
@@ -79,9 +110,11 @@ class HandoffTests(unittest.TestCase):
         self.denied(self.run_tool("apply_patch", NOTE.replace("HANDOFF.md", "work/fx.js")))
         self.denied(self.run_tool(command="Get-Content work/fx.js"))
         self.assertFalse(self.run_tool(command="git status --short"))
-        self.rounds(85)
+        self.rounds(68)
         self.denied(self.run_tool(command="git status --short"))
-        self.rounds(90)
+        self.rounds(71)
+        self.assertNotIn("systemMessage", self.run_tool())
+        self.rounds(72)
         self.assertIn("systemMessage", self.run_tool())
         self.assertIn("systemMessage", monitor.hook(dict(self.event, hook_event_name="UserPromptSubmit")))
 
@@ -91,16 +124,16 @@ class HandoffTests(unittest.TestCase):
             db.execute("CREATE TABLE proxy_request_logs (app_type, data_source, session_id, "
                        "provider_id, status_code, created_at)")
             db.executemany("INSERT INTO proxy_request_logs VALUES ('codex','proxy',?,?,200,?)",
-                           [("codex_" + self.sid, "a", n) for n in range(77)] +
-                           [("codex_other", "a", 78), ("codex_" + self.sid, "b", 79)])
+                           [("codex_" + self.sid, "a", n) for n in range(61)] +
+                           [("codex_other", "a", 62), ("codex_" + self.sid, "b", 63)])
             db.commit()
         finally:
             db.close()
-        self.assertEqual(monitor.proxy(self.sid), (78, True))
+        self.assertEqual(monitor.proxy(self.sid), (62, True))
         self.denied(self.run_tool())
 
     def test_allowed_operations_and_mixed_requests(self):
-        self.rounds(99)
+        self.rounds(80)
         for cmd in [COMMAND + "status", COMMAND + 'claim "D:\\My Project\\HANDOFF.md"',
                     'python3 -I .codex/handoff/monitor.py check --wait',
                     "Get-Content -LiteralPath HANDOFF.md -Encoding UTF8", "cat HANDOFF.md"]:
@@ -116,7 +149,7 @@ class HandoffTests(unittest.TestCase):
         self.assertFalse(self.run_tool("mcp__codex_app__list_projects"))
 
     def test_single_claim_freeze_and_ack(self):
-        self.rounds(83)
+        self.rounds(67)
         create = "mcp__codex_app__create_thread"
         self.denied(self.run_tool(create))
         doc = self.root / "HANDOFF.md"
@@ -188,7 +221,7 @@ class HandoffTests(unittest.TestCase):
         for _ in range(2):
             receiver = str(uuid.uuid4())
             db.executemany("INSERT INTO proxy_request_logs VALUES ('codex','proxy',?,'a',200,?)",
-                           [("codex_" + sender, n) for n in range(78)])
+                           [("codex_" + sender, n) for n in range(62)])
             db.commit()
             self.assertEqual(monitor.inspect(sender)["stage"], "handoff")
             ticket = monitor.claim(sender, file)
@@ -313,7 +346,7 @@ class HandoffTests(unittest.TestCase):
         self.denied(self.run_tool("mcp__codex_app__create_thread", tool_use_id="retry"))
 
     def test_managed_hook_at_urgent_threshold(self):
-        self.rounds(99)
+        self.rounds(79)
         self.event["cwd"] = str(self.root)
         info = self.write_task(self.sid)
         other = self.write_task(str(uuid.uuid4()))

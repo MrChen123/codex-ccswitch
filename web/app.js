@@ -34,7 +34,7 @@ function showCurrentProvider(current) {
 
 const failRate = stat => '<span class="' + (stat.failed ? "red" : "") + '">' + percent(stat.failure) + '</span>';
 const PAGE_SIZE = 25;
-const ROUND_LIMIT = 100;
+const ROUND_LIMIT = 80;
 let snapshot, groups, report, filters, active, toastTimer, seq = 0;
 let providersView = false, byRate = false, showAll = false, onlyErrors = false, newest = true, page = 0;
 let statsMode = "today", statsReports = null;
@@ -154,7 +154,7 @@ function roundBar(group, detail = false) {
   if (!group.id) return detail ? "" : '<span class="muted">—</span>';
   const current = Data.progressRounds(group);
   const remaining = ROUND_LIMIT - current;
-  const state = remaining <= 0 ? "full" : current >= 80 ? "near" : "normal";
+  const state = remaining <= 0 ? "full" : current >= ROUND_LIMIT * 0.8 ? "near" : "normal";
   const status = remaining === 0 ? "已达上限" : remaining < 0
     ? "超出 " + num(-remaining) + " 轮" : "剩余 " + num(remaining) + " 轮";
   const breakdown = group.combined && group.importedRows.length
