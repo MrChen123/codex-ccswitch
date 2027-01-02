@@ -91,6 +91,7 @@ const Data = (() => {
     let failed = 0, switches = 0, peak = 0, unknownCost = 0, unknownUsage = 0;
     let previous = null;
     const reasons = new Map();
+    const details = new Map();
     for (const row of rows) {
       input += row.input;
       output += row.output;
@@ -109,13 +110,18 @@ const Data = (() => {
         failed++;
         const key = (row.status || "无状态码") + " · " + row.reason;
         reasons.set(key, (reasons.get(key) || 0) + 1);
+        if (row.errorDetail) {
+          if (!details.has(key)) details.set(key, new Map());
+          const counts = details.get(key);
+          counts.set(row.errorDetail, (counts.get(row.errorDetail) || 0) + 1);
+        }
       }
     }
     return {
       count: rows.length, failed, input, output, cache, validInput, validCache, cost,
       peak, switches, unknownCost, unknownUsage,
       hit: rate(validCache, validInput), failure: rate(failed, rows.length),
-      reasons: [...reasons].sort((a, b) => b[1] - a[1]),
+      reasons: [...reasons].sort((a, b) => b[1] - a[1]), details,
     };
   }
 

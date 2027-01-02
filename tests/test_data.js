@@ -55,6 +55,16 @@ test("provider failure rate includes retries and all non-2xx statuses", () => {
   assert.equal(query({ sort: "count" }).list[0].group.key, id);
 });
 
+test("distinct failure details preserve the reason count and per-round order", () => {
+  const failures = ["DNS", "连接关闭", "DNS", undefined].map(errorDetail =>
+    row({ status: 502, reason: "网关错误", errorDetail }));
+  const result = Data.filter(Data.sessions(failures), { range: [0, 100] });
+  const [provider] = result.providers;
+  assert.deepEqual(provider.reasons, [["502 · 网关错误", 4]]);
+  assert.deepEqual([...provider.details.get("502 · 网关错误")], [["DNS", 2], ["连接关闭", 1]]);
+  assert.equal(result.list[0].rows[1].errorDetail, "连接关闭");
+});
+
 test("missing IDs, unknown semantics, zero input, unknown price and imported data", () => {
   const r = Data.filter(Data.sessions([
     row({ id: "", valid: false, cost: null, p: null }), row({ input: 0, cache: 0, p: null }),

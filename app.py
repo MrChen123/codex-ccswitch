@@ -35,7 +35,6 @@ FILES = {
 API_PATHS = {"/api/all", "/api/proxy", "/api/codex_session", "/api/ping"}
 
 # Upstream messages may include credentials, request IDs, endpoints or prompts.
-# Return only labels from this local allowlist, never the text of a log entry.
 CAUSES = (
     (("client_not_allowed", "仅支持最新官方"), "客户端不受支持或版本过低"),
     (("group_disabled", "分组已停用"), "供应商分组已停用"),
@@ -62,9 +61,69 @@ STATUS = {
     503: "服务不可用", 504: "网关超时",
 }
 
+DETAILS = (
+    (("region_unavailable", "unavailable in your region"), "当前地区无法使用该服务"),
+    (("insufficient_balance", "insufficient account balance"), "账户余额不足"),
+    (("仅支持带工具调用", "不支持纯聊天"), "该服务要求编程客户端启用工具调用，不接受纯聊天请求"),
+    (("无权访问该模型或无可用线路组",), "账户无权使用该模型，或没有可用的线路组"),
+    (("not supported by any configured account",), "当前分组中没有支持该模型的账号"),
+    (("令牌已过期", "token expired"), "访问令牌已过期"),
+    (("dns error", "failed to lookup address"), "DNS 解析失败，无法获取上游地址"),
+    (("通过错误关闭连接",), "上游连接在建立过程中意外关闭"),
+    (("connection closed before message completed",), "消息尚未传输完毕，连接已关闭"),
+    (("gateway_queue_full", "too many pending"), "待处理请求过多，请稍后重试"),
+    (("service temporarily unavailable",), "上游暂时无法处理请求（Service temporarily unavailable）"),
+    (("temporarily unavailable",), "上游暂时无法处理请求"),
+    (("只收文本",), "该服务不接受图片、音频或文件"),
+)
+ERROR_CODES = {term for terms, _ in CAUSES + DETAILS for term in terms if "_" in term}
+ERROR_CODES.update(("api_error", "one_api_error", "rate_limit_error", "session_turn_limit_exceeded"))
+
+
+def diagnostic(text):
+    if re.search(r"<!doctype html|<html\b", text):
+        return "上游返回了 HTML 页面，未显示页面内容"
+    if "流式响应首包超时" in text:
+        elapsed = re.search(r"流式响应首包超时[:：]\s*([0-9]{1,5}(?:\.[0-9]{1,3})?)\s*(m?s|秒|毫秒)", text)
+        return "流式响应首包超时" + (f"（{elapsed[1]}{elapsed[2]}）" if elapsed else "")
+    limit = re.search(r"当前会话(?:模型已回复|已达)\s*([0-9]{1,5})\s*轮", text)
+    if (limit and "上限" in text) or "session_turn_limit_exceeded" in text:
+        count = f" {limit[1]} 轮" if limit else "轮次"
+        action = "请用 /compact 压缩上下文或新开会话" if "/compact" in text else "请新开会话"
+        return f"会话已达{count}上限，{action}"
+    for terms, detail in DETAILS:
+        if any(term in text for term in terms):
+            return detail
+    return ""
+
+
+def error_detail(message):
+    text = (message or "").strip()
+    codes = []
+    prefix, brace, payload = text.partition("{")
+    if brace and "<" not in prefix:
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(brace + payload)
+        except (ValueError, RecursionError):
+            return ""
+        error = obj.get("error", obj)
+        if isinstance(error, dict):
+            for field in ("code", "type"):
+                value = error.get(field)
+                if isinstance(value, str) and value.lower() in ERROR_CODES and value not in codes:
+                    codes.append(value)
+            error = error.get("message")
+        text = error if isinstance(error, str) else ""
+    elif text:
+        first = text.split(maxsplit=1)[0]
+        if first.lower() in ERROR_CODES:
+            codes.append(first)
+    detail = diagnostic(" ".join([text, *codes]).casefold())
+    return " · ".join(part for part in [*codes, detail] if part)
+
 
 def reason(status, message):
-    if 200 <= status < 300:
+    if 200 <= (status or 0) < 300:
         return ""
     text = (message or "").casefold()
     for patterns, label in CAUSES:
@@ -160,7 +219,7 @@ def snapshot(db, source="proxy"):
         # Only the confirmed inclusive convention supports a reliable ratio.
         valid = (r["input_token_semantics"] == 1
                  and 0 <= r["cache_read_tokens"] <= r["input_tokens"])
-        result.append({
+        row = {
             "id": r["session_id"] or "",
             "source": r["data_source"],
             "p": indices.get(r["provider_id"]) if r["data_source"] == "proxy" else None,
@@ -169,7 +228,10 @@ def snapshot(db, source="proxy"):
             "input": r["input_tokens"], "output": r["output_tokens"],
             "cache": r["cache_read_tokens"], "valid": valid,
             "cost": cost_units(r["total_cost_usd"]), "latency": r["latency_ms"],
-        })
+        }
+        if row["reason"] and (detail := error_detail(r["error_message"])):
+            row["errorDetail"] = detail
+        result.append(row)
     return {"source": source, "providers": list(labels.values()), "rows": result,
             "currentProvider": current, "updated": int(time.time())}
 

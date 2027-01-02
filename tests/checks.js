@@ -207,11 +207,31 @@ async function run() {
     check(text("#results > .round-bar").includes("剩余 69 轮"), "详情剩余轮数错误");
     check(text(".detail-meta").includes("切换 2 次"), "切换次数错误");
     check(text(".causes") && text(".provider-list").includes("网关等待队列已满"), "详情未展示失败原因");
+    check(!!$(".causes details") && !$(".causes details:not([open])") &&
+      !!$(".causes .error-detail").getClientRects().length, "供应商拆分未默认展开全部错误详情");
+    const firstCause = $(".causes details").dataset.cause;
+    click(".causes summary");
+    check(!$(".causes details").open, "错误详情无法单独收起");
+    click("#refresh");
+    await settle(() => $("#results").getAttribute("aria-busy") === "false");
+    check($(".causes details:not([open])")?.dataset.cause === firstCause &&
+      doc.querySelectorAll(".causes details:not([open])").length === 1, "刷新改变手动收起的错误详情");
+    click(".causes summary");
+    check(!!$(".causes details[open] .error-detail").getClientRects().length, "供应商错误详情未展开");
+    const expanded = text(".causes details[open] .error-detail");
+    click("#refresh");
+    await settle(() => $("#results").getAttribute("aria-busy") === "false");
+    check($(".causes details[open] .error-detail")?.textContent === expanded, "刷新后丢失已展开的错误详情");
     check(doc.querySelectorAll(".round-list tbody tr").length === 25, "明细分页错误");
     click('[data-action="next"]');
     check(doc.querySelectorAll(".round-list tbody tr").length === 6, "第二页记录数错误");
     click("#errorsOnly");
     check(doc.querySelectorAll(".round-list tbody tr").length === 2, "只看失败错误");
+    check(text(".round-list").includes("待处理请求过多") && text(".round-list").includes("group_disabled") &&
+      !text("#results").includes("DO-NOT-RETURN"), "失败明细缺少错误详情或泄露日志");
+    const detail = $(".round-list .error-detail");
+    check(detail.getBoundingClientRect().right <= $(".round-list").getBoundingClientRect().right + 1 &&
+      detail.scrollWidth <= detail.clientWidth + 1, "错误详情被截断或需要横向滚动");
     click('[data-action="back"]');
     log(width + " px · 列表和详情 ID 分别为 " + listWidth + " / " + detailWidth + " px，完整单行。" + metrics);
   }
@@ -303,6 +323,9 @@ async function run() {
     text("#results .bar").includes("失败 3 / 33 次"), "供应商分析包含已删除供应商");
   check(text(".provider-list").includes("66.7%"), "供应商失败率错误");
   check(text(".provider-list").includes("分组已停用"), "失败分类错误");
+  check(!!$(".causes details") && !$(".causes details:not([open])") &&
+    [...doc.querySelectorAll(".causes .error-detail")].every(el => el.getClientRects().length),
+    "供应商分析未默认展示全部错误详情");
   click('[data-action="rate"]');
   check(text(".provider-list tbody tr:first-child").includes("100.0%"), "失败率排序错误");
   click(".provider-list [data-provider]");
@@ -437,9 +460,14 @@ async function run() {
       sourceRows[1].cells[1].textContent === "1" && sourceRows[2].cells[1].textContent === "2", "总数据/直连/代理条目数错误");
     check([...sourceRows[1].cells].slice(2).map(c => c.textContent).join("|") === "1,200|1,000|55|0|$0.0020", "直连 Token、失败或费用错误");
     check(doc.querySelectorAll(".round-list tbody tr").length === 1, "总数据明细包含重复代理记录");
+    check(!$(".round-list .error-detail") && text('[data-detail-source="proxy"]').includes("失败 1"),
+      "总数据混入代理错误或没有指出代理失败");
     click('[data-detail-source="proxy"]');
     check(doc.querySelectorAll(".round-list tbody tr").length === 2 && text(".round-list").includes("供应商"), "代理子数据明细错误");
+    check(text(".round-list .error-detail").includes("temporarily unavailable") &&
+      text(".round-list .error-detail").includes("api_error"), "混合会话丢失代理错误详情");
     click('[data-detail-source="direct"]');
+    check(!$(".round-list .error-detail"), "直连数据显示了代理错误详情");
     check(doc.querySelectorAll(".round-list tbody tr").length === 1 &&
       !text(".round-list").includes("供应商") && text(".round-list").includes("1,200"), "直连明细缺失或错误归属供应商");
     click('[data-action="back"]');

@@ -214,18 +214,31 @@ function sessionTable() {
 }
 
 function providerTable(data, detail = false) {
+  const collapsed = new Set(Array.from(document.querySelectorAll(".causes details:not([open])"), el => el.dataset.cause));
   const heads = ["供应商", ...(detail ? [] : ["#会话数"]), "#请求数", "#成功", "#失败",
-    "#失败率", "#缓存命中率", "#费用", "失败原因与次数"];
+    "#失败率", "#缓存命中率", "#费用", "失败原因、次数与详情"];
   const list = [...data];
   if (!detail && byRate) list.sort((a, b) => b.failure - a.failure || b.count - a.count);
   const body = list.map(p => {
     const name = detail ? providerLabel(p.p) :
       `<button class="link" data-provider="${p.p}">${providerLabel(p.p)}</button>`;
+    const causes = p.reasons.map(([label, n]) => {
+      const heading = `${esc(label)} <b>×${num(n)}</b>`;
+      const entries = p.details.get(label);
+      if (!entries) return `<div>${heading}</div>`;
+      const key = JSON.stringify([snapshot.providers[p.p], label]);
+      const counts = [...entries];
+      const missing = n - counts.reduce((sum, [, count]) => sum + count, 0);
+      if (missing) counts.push(["无可用详情", missing]);
+      const lines = counts.map(([text, count]) =>
+        `<div class="error-detail">${esc(text)} <b>×${num(count)}</b></div>`).join("");
+      return `<details data-cause="${esc(key)}"${collapsed.has(key) ? "" : " open"}><summary>${heading}</summary>${lines}</details>`;
+    }).join("");
     return `<tr><td>${name}</td>${detail ? "" : '<td class="num">' + num(p.sessions) + '</td>'}
       <td class="num">${num(p.count)}</td><td class="num">${num(p.count - p.failed)}</td>
       <td class="num">${num(p.failed)}</td><td class="num">${failRate(p)}</td>
       <td class="num">${percent(p.hit)}</td><td class="num" title="${money(p.cost, true)}">${amount(p)}</td>
-      <td class="causes">${p.reasons.map(([label, n]) => `<div>${esc(label)} <b>×${num(n)}</b></div>`).join("") || '<span class="muted">无失败</span>'}</td>
+      <td class="causes">${causes || '<span class="muted">无失败</span>'}</td>
     </tr>`;
   }).join("");
   return table(heads, body, "provider-list");
@@ -295,17 +308,19 @@ function requests(s, isProxy = proxy()) {
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   page = Math.min(page, pages - 1);
   const hasAliases = s.group.id && s.rows.some(r => r.id !== s.group.id);
-  const heads = ["#轮次", "时间", ...(isProxy ? ["供应商"] : []), "模型", "状态",
-    "#输入", "#缓存读取", "#命中率", "#输出", "#费用", "#耗时", "失败原因", ...(hasAliases ? ["原始会话 ID"] : [])];
+  const heads = ["#轮次", "状态", "失败原因与错误详情", "时间", ...(isProxy ? ["供应商"] : []), "模型",
+    "#输入", "#缓存读取", "#命中率", "#输出", "#费用", "#耗时", ...(hasAliases ? ["原始会话 ID"] : [])];
   const body = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(r =>
-    `<tr><td class="num">${r.round ?? "—"}</td><td>${stamp(r.time)}</td>
-      ${isProxy ? "<td>" + providerLabel(r.p) + "</td>" : ""}<td>${esc(r.model)}</td>
+    `<tr><td class="num">${r.round ?? "—"}</td>
       <td class="${r.reason ? "red" : "green"}">${r.status || "无状态码"}</td>
+      <td>${esc(r.reason || "—")}${r.errorDetail ? `<div class="error-detail">${esc(r.errorDetail)}</div>` : ""}</td>
+      <td>${stamp(r.time)}</td>
+      ${isProxy ? "<td>" + providerLabel(r.p) + "</td>" : ""}<td>${esc(r.model)}</td>
       <td class="num">${num(r.input)}</td><td class="num">${num(r.cache)}</td>
       <td class="num">${percent(r.valid && r.input ? r.cache / r.input : null)}</td>
       <td class="num">${num(r.output)}</td><td class="num">${money(r.cost, true)}</td>
       <td class="num">${r.latency == null ? "—" : num(r.latency) + " ms"}</td>
-      <td>${esc(r.reason || "—")}</td>${hasAliases ? "<td>" + idLabel(r.id) + "</td>" : ""}</tr>`
+      ${hasAliases ? "<td>" + idLabel(r.id) + "</td>" : ""}</tr>`
   ).join("");
   return `<div class="between bar"><h3>${isProxy ? "逐轮请求" : "逐条记录"} <small>共 ${num(rows.length)} 条</small></h3>
     <div class="actions"><label><input type="checkbox" id="errorsOnly" ${onlyErrors ? "checked" : ""}>只看失败</label>
@@ -331,7 +346,8 @@ function sourceSummary(s) {
 
 function requestView(s) {
   if (!combined()) return requests(s);
-  const tabs = `<div class="actions bar" role="group" aria-label="明细来源">${[["total", "总数据"], ["direct", "直连"], ["proxy", "代理"]]
+  const proxyLabel = s.proxy.failed ? "代理 · 失败 " + num(s.proxy.failed) : "代理";
+  const tabs = `<div class="actions bar" role="group" aria-label="明细来源">${[["total", "总数据"], ["direct", "直连"], ["proxy", proxyLabel]]
     .map(([key, label]) => `<button data-detail-source="${key}" aria-pressed="${detailSource === key}">${label}</button>`).join("")}</div>`;
   if (detailSource === "direct") {
     if (!s.direct) return tabs + `<div class="empty">${directUnavailable(s)}，无法估算直连。</div>`;

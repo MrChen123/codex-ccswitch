@@ -40,7 +40,8 @@ def populate(path):
             else:
                 add(minutes=i)
         add(session=SECOND, p="b", minutes=48)
-        add(session=SECOND, p="c", minutes=48, code=503, error="temporarily unavailable")
+        add(session=SECOND, p="c", minutes=48, code=503,
+            error='上游错误 (503): {"error":{"type":"api_error","message":"Service temporarily unavailable"}}')
         add(session="old", p="unnamed", minutes=60 * 24 * 20, semantics=0, cost="bad")
         add(session="removed-only", p="deleted", minutes=60, code=403, cost="7")
         add(p="deleted", minutes=10, code=502, cost="9")

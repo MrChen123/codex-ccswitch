@@ -330,7 +330,10 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 .provider-list td, .provider-list th { padding-left: 16px; padding-right: 16px; }
 .causes { white-space: normal; min-width: 255px; }
-.causes div + div { margin-top: 4px; }
+.causes > * + * { margin-top: 4px; }
+.causes summary { cursor: pointer; color: var(--blue); }
+.error-detail { margin-top: 4px; white-space: normal; overflow-wrap: anywhere; color: var(--muted); }
+.round-list .error-detail { width: clamp(165px, 40vw, 280px); }
 .causes b { color: var(--red); font-weight: 600; white-space: nowrap; }
 .detail-heading { justify-content: flex-start; padding: 18px 16px 8px; }
 .detail-heading button[data-action="back"] { color: var(--blue); background: #f1f3ff; border-color: #daddff; }

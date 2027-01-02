@@ -43,6 +43,58 @@ class ViewerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.snapshot(self.db, "other")
 
+    def test_failure_details_extract_diagnostics_without_log_contents(self):
+        diagnostics = [
+            ('上游错误 (403): {"error":{"code":"region_unavailable","message":'
+             '"Our services are currently unavailable in your region. (request id: PRIVATE)"}}',
+             "region_unavailable", "当前地区"),
+            ('{"code":"INSUFFICIENT_BALANCE","message":"Insufficient account balance",'
+             '"prompt":"PRIVATE"}', "INSUFFICIENT_BALANCE", "余额"),
+            ('{"error":{"type":"invalid_request_error","message":"本站仅支持带工具调用的编程 Agent 客户端",'
+             '"input":"PRIVATE"}}', "invalid_request_error", "工具调用"),
+            ("转发失败: error sending request: dns error: failed to lookup address information "
+             "for PRIVATE.example", "DNS", "解析"),
+            ("转发失败: error sending request: client error (Connect): 通过错误关闭连接", "连接", "关闭"),
+            ("上游错误 (502): <html><body>PRIVATE</body></html>", "HTML", "上游"),
+            ("流式响应首包超时: 90s（上游未返回响应头）", "首包", "90s"),
+            ('上游错误 (400): {"error":{"code":"session_turn_limit_exceeded",'
+             '"type":"invalid_request_error","message":"当前会话模型已回复 100 轮，达到上限。'
+             '请输入 /compact 压缩上下文后继续。"}}', "session_turn_limit_exceeded", "100 轮"),
+            ('{"error":{"message":"当前会话已达 80 轮上限，请新开会话继续。"}}', "80 轮", "新开会话"),
+            ('{"error":{"message":"Service temporarily unavailable","input":"<html>PRIVATE"}}',
+             "Service temporarily unavailable", "上游"),
+        ]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE proxy_request_logs SET error_message='region_unavailable' WHERE status_code=200")
+            for message, first, second in diagnostics:
+                with self.subTest(first=first):
+                    db.execute("UPDATE proxy_request_logs SET error_message=? WHERE status_code=503", (message,))
+                    db.commit()
+                    rows = app.snapshot(self.db, "all")["rows"]
+                    detail = next(r["errorDetail"] for r in rows if r["status"] == 503)
+                    self.assertIn(first, detail)
+                    self.assertIn(second, detail)
+                    self.assertNotIn("PRIVATE", json.dumps(rows))
+                    self.assertFalse(any("errorDetail" in r for r in rows if r["status"] == 200))
+            for message in (None, "", '{"error":', "Bearer PRIVATE prompt: PRIVATE",
+                            '{"error":{"code":"PRIVATE","message":"https://PRIVATE.example"}}',
+                            '{"error":{"code":["PRIVATE"],"message":{"prompt":"PRIVATE"}}}'):
+                db.execute("UPDATE proxy_request_logs SET error_message=? WHERE status_code=503", (message,))
+                db.commit()
+                row = next(r for r in app.snapshot(self.db)["rows"] if r["status"] == 503)
+                self.assertNotIn("errorDetail", row)
+                self.assertEqual(row["reason"], "服务不可用")
+            db.execute("UPDATE proxy_request_logs SET status_code=NULL, error_message='当前会话模型已回复 10 轮' "
+                       "WHERE data_source='codex_session'")
+            db.commit()
+            self.assertNotIn("errorDetail", app.snapshot(self.db, "codex_session")["rows"][0])
+            db.execute("UPDATE proxy_request_logs SET status_code=502, error_message='dns error' "
+                       "WHERE data_source='codex_session'")
+            db.commit()
+            imported = app.snapshot(self.db, "codex_session")["rows"][0]
+            self.assertIn("DNS", imported["errorDetail"])
+            self.assertEqual(imported["reason"], "网关错误")
+
     def test_current_provider_uses_codex_config_even_without_new_requests(self):
         before = app.snapshot(self.db, "all")
         self.assertEqual(before["currentProvider"], {"name": "测试甲", "p": 3, "basis": "configured"})
