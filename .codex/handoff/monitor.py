@@ -5,7 +5,7 @@ ROOT = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 STATE = ROOT / "handoff" / "claims"
 DB = Path.home()/'.cc-switch/cc-switch.db'
 
-ROUND_LIMIT = 80
+ROUND_LIMIT = 100
 SAVE, PREPARE, HANDOFF, STRICT, URGENT = (
     ROUND_LIMIT * percent // 100 for percent in (70, 75, 78, 85, 90)
 )

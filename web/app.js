@@ -34,7 +34,7 @@ function showCurrentProvider(current) {
 
 const failRate = stat => '<span class="' + (stat.failed ? "red" : "") + '">' + percent(stat.failure) + '</span>';
 const PAGE_SIZE = 25;
-const ROUND_LIMIT = 80;
+const ROUND_LIMIT = 100;
 let snapshot, groups, report, filters, active, toastTimer, seq = 0;
 let providersView = false, byRate = false, showAll = false, onlyErrors = false, newest = true, page = 0;
 let statsMode = "today", statsReports = null;

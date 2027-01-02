@@ -56,7 +56,7 @@ async function run() {
     if (width < 680) {
       check(measure($(".filters")) < 120 && !measure($("#providerLabel")), "手机筛选未默认精简");
       check(!!measure($(".session .row-summary")), "窄屏缺少进度和费用摘要");
-      check(text(".session .row-summary").includes(" / 80 轮"), "窄屏摘要轮次上限错误");
+      check(text(".session .row-summary").includes(" / 100 轮"), "窄屏摘要轮次上限错误");
       click("#toggleFilters");
       check(!!measure($("#providerLabel")) && !!measure($("#sortLabel")), "展开筛选项失败");
       $("#kind").value = "switch";
@@ -112,20 +112,20 @@ async function run() {
   function checkProgress(selector, count) {
     const box = $(selector);
     const bar = box.querySelector("progress");
-    check(bar.max === 80 && bar.value === Math.min(count, 80), "轮次进度比例错误");
-    check(box.textContent.includes(count + " / 80"), "轮次文本错误");
+    check(bar.max === 100 && bar.value === Math.min(count, 100), "轮次进度比例错误");
+    check(box.textContent.includes(count + " / 100"), "轮次文本错误");
     check(bar.clientWidth > 100 && bar.clientWidth > bar.clientHeight, "轮次条没有横向显示");
   }
-  for (const [rounds, state, label] of [[1, "normal", "剩余 79 轮"], [63, "normal", "剩余 17 轮"],
-    [64, "near", "剩余 16 轮"], [79, "near", "剩余 1 轮"], [80, "full", "已达上限"],
-    [81, "full", "超出 1 轮"], [185, "full", "超出 105 轮"]]) {
+  for (const [rounds, state, label] of [[1, "normal", "剩余 99 轮"], [79, "normal", "剩余 21 轮"],
+    [80, "near", "剩余 20 轮"], [99, "near", "剩余 1 轮"], [100, "full", "已达上限"],
+    [101, "full", "超出 1 轮"], [185, "full", "超出 85 轮"]]) {
     const sample = doc.createElement("div");
     sample.innerHTML = frame.contentWindow.roundBar({ id, rows: Array(rounds) }, true);
     const progress = sample.querySelector("progress");
     check(!!sample.querySelector(".round-bar." + state), "轮次状态错误 " + rounds);
-    check(progress.max === 80 && progress.value === Math.min(rounds, 80), "超限绘制错误 " + rounds);
-    check(sample.textContent.includes(rounds + " / 80") && sample.textContent.includes(label), "轮次说明错误 " + rounds);
-    check(progress.getAttribute("aria-valuetext").includes("上限 80 轮，" + label), "无障碍轮次说明错误 " + rounds);
+    check(progress.max === 100 && progress.value === Math.min(rounds, 100), "超限绘制错误 " + rounds);
+    check(sample.textContent.includes(rounds + " / 100") && sample.textContent.includes(label), "轮次说明错误 " + rounds);
+    check(progress.getAttribute("aria-valuetext").includes("上限 100 轮，" + label), "无障碍轮次说明错误 " + rounds);
   }
   function change(selector, value) {
     $(selector).value = value;
@@ -204,7 +204,7 @@ async function run() {
     click(".session .open");
     const detailWidth = checkId(".identity code");
     checkProgress("#results > .round-bar", 31);
-    check(text("#results > .round-bar").includes("剩余 49 轮"), "详情剩余轮数错误");
+    check(text("#results > .round-bar").includes("剩余 69 轮"), "详情剩余轮数错误");
     check(text(".detail-meta").includes("切换 2 次"), "切换次数错误");
     check(text(".causes") && text(".provider-list").includes("网关等待队列已满"), "详情未展示失败原因");
     check(doc.querySelectorAll(".round-list tbody tr").length === 25, "明细分页错误");
@@ -325,7 +325,7 @@ async function run() {
   check(text("#count").includes("2 / 3"), "刷新失败");
   click("#explain");
   check($("#help").open, "统计口径未打开");
-  check(text("#help").includes("67 / 80，剩余 13 轮") && text("#help").includes("64 轮起显示橙色"),
+  check(text("#help").includes("67 / 100，剩余 33 轮") && text("#help").includes("80 轮起显示橙色，达到 100 轮时变红"),
     "页面说明与轮次上限不一致");
   click("#close");
   check($("#autoRefresh").checked, "自动刷新未默认开启");
@@ -409,16 +409,16 @@ async function run() {
   check(text("#info").includes("两来源不相加") && text(".source-row").includes("直连（估算）"), "缺少总量及直连口径说明");
   change("#query", "000000000002");
   check(doc.querySelectorAll(".session").length === 1 && text(".session").includes("会话日志"), "同一 ID 没有统一总数据");
-  for (const [direct, expected, status] of [[48, 67, "剩余 13 轮"], [61, 80, "已达上限"], [82, 101, "超出 21 轮"]]) {
+  for (const [direct, expected, status] of [[48, 67, "剩余 33 轮"], [81, 100, "已达上限"], [82, 101, "超出 1 轮"]]) {
     const [group] = win.Data.sessions([
       ...Array.from({ length: direct }, () => ({ id, source: "codex_session" })),
       ...Array.from({ length: 19 }, () => ({ id, source: "proxy" })),
     ], true);
     const sample = doc.createElement("div");
     sample.innerHTML = win.roundBar(group, true);
-    check(sample.textContent.includes(expected + " / 80") && sample.textContent.includes(status),
+    check(sample.textContent.includes(expected + " / 100") && sample.textContent.includes(status),
       "总览进度未合计直连估算与代理，或剩余轮数错误");
-    check(sample.querySelector("progress").value === Math.min(expected, 80), "总览进度填充错误");
+    check(sample.querySelector("progress").value === Math.min(expected, 100), "总览进度填充错误");
     check(sample.querySelector("progress").getAttribute("aria-valuetext").includes("直连估算 " + direct + " 轮 + 代理 19 轮"),
       "总览进度未说明完整会话构成");
   }
@@ -431,7 +431,7 @@ async function run() {
     checkProgress(".session .round-bar", 3);
     click(".session .open");
     checkProgress("#results > .round-bar", 3);
-    check(text("#results > .round-bar").includes("剩余 77 轮"), "总览详情剩余轮数错误");
+    check(text("#results > .round-bar").includes("剩余 97 轮"), "总览详情剩余轮数错误");
     const sourceRows = doc.querySelectorAll(".source-summary tbody tr");
     check(sourceRows.length === 3 && sourceRows[0].cells[1].textContent === "1" &&
       sourceRows[1].cells[1].textContent === "1" && sourceRows[2].cells[1].textContent === "2", "总数据/直连/代理条目数错误");
